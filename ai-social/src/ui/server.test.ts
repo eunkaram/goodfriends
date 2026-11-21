@@ -111,6 +111,15 @@ describe('POST /api/write/:agentId — 수동 주제 지정', () => {
     expect((await post('a', { topic: 't', urls: ['https://a.example'], category: '../x' })).status).toBe(400);
     expect(writeManual).not.toHaveBeenCalled();
   });
+  it('allowRepeat: true는 전달, 미지정은 생략, boolean 아니면 400', async () => {
+    await post('a', { topic: 't', urls: ['https://a.example'], allowRepeat: true });
+    expect(writeManual.mock.calls[0][1].allowRepeat).toBe(true);
+    await post('a', { topic: 't', urls: ['https://a.example'] });
+    expect(writeManual.mock.calls[1][1].allowRepeat).toBeUndefined();
+    writeManual.mockClear();
+    expect((await post('a', { topic: 't', urls: ['https://a.example'], allowRepeat: 'yes' })).status).toBe(400);
+    expect(writeManual).not.toHaveBeenCalled();
+  });
   it('없는 에이전트는 404, 꺼진 에이전트·실행 오류는 해당 상태로', async () => {
     writeManual.mockResolvedValueOnce({ ok: false, status: 404, error: 'Agent not found' });
     expect((await post('nope', { topic: 't', urls: ['https://a.example'] })).status).toBe(404);

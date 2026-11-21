@@ -143,11 +143,11 @@ export function createDashboardServer(
     res.json(result);
   });
 
-  // 수동 주제 지정 글쓰기: body {topic, urls[], publish?, category?}. 완료까지 응답을 기다리고 draft id를 돌려준다.
+  // 수동 주제 지정 글쓰기: body {topic, urls[], publish?, category?, allowRepeat?}. 완료까지 응답을 기다리고 draft id를 돌려준다.
   // 게시 여부: config.dryRun이 true면 publish=true여도 절대 게시하지 않는다(drafts에만 저장). 대시보드는 127.0.0.1에만 바인드된다.
   app.post('/api/write/:agentId', async (req, res) => {
     const body = req.body ?? {};
-    const parsed = validateManualTopic({ topic: body.topic, urls: body.urls });
+    const parsed = validateManualTopic({ topic: body.topic, urls: body.urls, allowRepeat: body.allowRepeat });
     if ('error' in parsed) return res.status(400).json({ error: parsed.error });
     if (body.publish !== undefined && typeof body.publish !== 'boolean') return res.status(400).json({ error: 'publish는 boolean이어야 합니다' });
     if (body.category !== undefined && (typeof body.category !== 'string' || !/^[a-z0-9-]{1,40}$/.test(body.category))) {

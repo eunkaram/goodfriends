@@ -20,6 +20,18 @@ describe('validateManualTopic', () => {
   });
 });
 
+describe('validateManualTopic allowRepeat', () => {
+  const base = { topic: 't', urls: ['https://a.example/x'] };
+  it('true만 결과에 남고 false·미지정은 생략(기본 false)', () => {
+    expect(validateManualTopic({ ...base, allowRepeat: true })).toMatchObject({ allowRepeat: true });
+    expect(validateManualTopic({ ...base, allowRepeat: false })).not.toHaveProperty('allowRepeat');
+    expect(validateManualTopic(base)).not.toHaveProperty('allowRepeat');
+  });
+  it('boolean이 아니면 오류', () => {
+    for (const v of ['true', 1, null, {}]) expect(validateManualTopic({ ...base, allowRepeat: v })).toHaveProperty('error');
+  });
+});
+
 describe('buildManualSelection', () => {
   const cand = (title: string, url: string): Candidate => ({ title, url, sourceId: 'rss:x', publishedAt: null });
   it('첫 seed가 topic(제목=주제 설명), 나머지 seed가 related, registry는 관련도 순 보충 후보(seed URL 제외)', async () => {

@@ -1006,7 +1006,7 @@
         document.getElementById('draftDetailTitle').textContent = (DRAFT_STATUS_LABEL[d.status] || d.status) + ' — ' + (d.title || '(제목 없음)');
         document.getElementById('draftDetailMeta').textContent = '카테고리 ' + d.category + ' · 페르소나 ' + d.personaId + ' · ' + new Date(d.createdAt).toLocaleString() + (d.publishedPostId ? ' · 게시됨 ' + d.publishedPostId : ' · 게시 안 됨');
         const parts = [];
-        if (d.reasons && d.reasons.length) parts.push(draftSection('폐기 사유', escapeHtml(d.reasons.join('\n')).replace(/\n/g, '<br>')));
+        if (d.reasons && d.reasons.length) parts.push(draftSection(d.status === 'passed' ? '기록' : '폐기 사유', escapeHtml(d.reasons.join('\n')).replace(/\n/g, '<br>')));
         parts.push(draftSection('본문 미리보기', '<pre style="white-space: pre-wrap; margin: 0; font-family: inherit;">' + (escapeHtml(d.body) || '(본문 없음)') + '</pre>'));
         const r = d.review;
         if (r) {

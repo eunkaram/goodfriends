@@ -127,6 +127,45 @@ describe('WriterService', () => {
     expect(second.result.reasons[0]).toMatch(/^repeated-title/);
   });
 
+  describe('allowRepeat (수동 주제 지정 전용)', () => {
+    const manual = (allowRepeat?: boolean) => ({ topic: 'Ollama', urls: ['https://a.example/post'], ...(allowRepeat === undefined ? {} : { allowRepeat }) });
+    it('true: 자기 passed 초안과 제목이 같아도 통과하고 repeat-allowed를 draft reasons에 남긴다', async () => {
+      const svc = make();
+      await svc.produce(persona, 'qna', { dryRun: true });
+      const second = await svc.produce(persona, 'qna', { dryRun: true }, { manual: manual(true) });
+      expect(second.result.status).toBe('passed');
+      expect(svc.drafts.get(second.draft.id)!.reasons.some((r) => r.startsWith('repeat-allowed'))).toBe(true);
+    });
+    it('false·미지정: 기존대로 repeated-title 폐기, repeat-allowed 없음', async () => {
+      const svc = make();
+      await svc.produce(persona, 'qna', { dryRun: true });
+      for (const m of [manual(false), manual()]) {
+        const r = await svc.produce(persona, 'qna', { dryRun: true }, { manual: m });
+        expect(r.result.status).toBe('discarded');
+        expect(r.result.reasons[0]).toMatch(/^repeated-title/);
+        expect(r.result.reasons.some((x) => x.startsWith('repeat-allowed'))).toBe(false);
+      }
+    });
+    it('true여도 ctx.recentTexts(피드·최근 게시 발췌) 중복은 그대로 폐기한다', async () => {
+      const svc = make();
+      const r = await svc.produce(persona, 'qna', { dryRun: true }, { manual: manual(true), recentTexts: ['Ollama 새 버전 정리 — 어제 올린 글'] });
+      expect(r.result.status).toBe('discarded');
+      expect(r.result.reasons[0]).toMatch(/^repeated-title/);
+    });
+    it('자동 경로(manual 없음)는 변하지 않는다: 자기 초안 제목 중복 폐기', async () => {
+      const svc = make();
+      await svc.produce(persona, 'qna', { dryRun: true });
+      const r = await svc.produce(persona, 'qna', { dryRun: true }, {});
+      expect(r.result.status).toBe('discarded');
+      expect(r.result.reasons[0]).toMatch(/^repeated-title/);
+    });
+    it('DRY_RUN 기본값: allowRepeat여도 publish를 부르지 않는다(dryRun 모드엔 콜백이 없다)', async () => {
+      const svc = make();
+      const { published } = await svc.produce(persona, 'qna', { dryRun: true }, { manual: manual(true) });
+      expect(published).toBeNull();
+    });
+  });
+
   it('글쓰기는 프로세스 전체에서 동시에 1개: 서로 다른 서비스 인스턴스가 같은 뮤텍스를 공유하면 겹치지 않는다', async () => {
     const shared = new Mutex();
     let active = 0;

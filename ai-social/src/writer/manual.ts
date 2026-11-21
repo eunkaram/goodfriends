@@ -10,13 +10,16 @@ export interface ManualTopic {
   topic: string;
   /** seed URL(http/https). 1~MAX_SEED_URLS개 */
   urls: string[];
+  /** 운영자가 같은 주제 재작성을 명시 요청: 자기 passed 초안 제목과의 앞 12자 중복 검사만 생략(기본 false). 자동 세션은 쓰지 않는다. */
+  allowRepeat?: boolean;
 }
 
 export const MAX_SEED_URLS = 5;
 export const MAX_TOPIC_CHARS = 300;
 
 /** 입력 검증. 올바르면 정리된 값, 아니면 {error}. */
-export function validateManualTopic(input: { topic?: unknown; urls?: unknown }): ManualTopic | { error: string } {
+export function validateManualTopic(input: { topic?: unknown; urls?: unknown; allowRepeat?: unknown }): ManualTopic | { error: string } {
+  if (input.allowRepeat !== undefined && typeof input.allowRepeat !== 'boolean') return { error: 'allowRepeat는 boolean이어야 합니다' };
   const topic = typeof input.topic === 'string' ? input.topic.replace(/\s+/g, ' ').trim() : '';
   if (!topic) return { error: 'topic(주제 설명)이 필요합니다' };
   if (topic.length > MAX_TOPIC_CHARS) return { error: `topic은 ${MAX_TOPIC_CHARS}자 이하여야 합니다` };
@@ -37,7 +40,7 @@ export function validateManualTopic(input: { topic?: unknown; urls?: unknown }):
   }
   if (urls.length === 0) return { error: 'seed URL이 1개 이상 필요합니다' };
   if (urls.length > MAX_SEED_URLS) return { error: `seed URL은 최대 ${MAX_SEED_URLS}개입니다` };
-  return { topic, urls };
+  return input.allowRepeat === true ? { topic, urls, allowRepeat: true } : { topic, urls };
 }
 
 /** seed → TopicSelection. 첫 seed가 topic, 나머지 seed가 related, registry 후보(주제 관련도 순)가 rest(보충용). */

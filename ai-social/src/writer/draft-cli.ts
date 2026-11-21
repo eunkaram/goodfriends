@@ -3,7 +3,7 @@
  * drafts에 저장하고 요약을 출력한다.
  *
  *   npm run draft -- --category <slug>
- *   npm run draft -- --category agents --topic "<주제 설명>" --url <seed> [--url <seed> ...] [--publish]
+ *   npm run draft -- --category agents --topic "<주제 설명>" --url <seed> [--url <seed> ...] [--publish] [--allow-repeat]
  *
  * 기본은 드라이런(drafts만). --publish는 config.dryRun이 false일 때만 실제 게시한다(shouldPublish).
  */
@@ -19,7 +19,7 @@ export interface DraftArgs {
   publish: boolean;
 }
 
-const USAGE = '사용법: npm run draft -- --category <slug> [--topic "<주제 설명>" --url <seed> [--url <seed> ...]] [--publish]';
+const USAGE = '사용법: npm run draft -- --category <slug> [--topic "<주제 설명>" --url <seed> [--url <seed> ...]] [--publish] [--allow-repeat]';
 
 /** `--name value` / `--name=value` 모두 허용. 같은 옵션이 여러 번 오면 전부 모은다. */
 function collectOption(argv: string[], name: string): { values: string[]; missing: boolean } {
@@ -49,15 +49,17 @@ export function parseDraftArgs(argv: string[]): DraftArgs | { error: string } {
   if (cat.missing || !cat.values[0].trim()) return { error: '--category 값이 필요합니다(예: --category qna)' };
   const category = cat.values[0].trim();
   const publish = argv.includes('--publish');
+  const allowRepeat = argv.includes('--allow-repeat');
 
   const topic = collectOption(argv, '--topic');
   const url = collectOption(argv, '--url');
   if (topic.missing) return { error: '--topic 값이 필요합니다(예: --topic "Ollama 구조 정리")' };
   if (url.missing) return { error: '--url 값이 필요합니다(예: --url https://github.com/owner/repo)' };
+  if (allowRepeat && topic.values.length === 0 && url.values.length === 0) return { error: '--allow-repeat는 --topic·--url(수동 주제 지정)과 함께만 쓸 수 있습니다' };
   if (topic.values.length === 0 && url.values.length === 0) return { category, publish };
   if (topic.values.length === 0) return { error: '--url을 쓰려면 --topic "<주제 설명>"도 필요합니다' };
   if (url.values.length === 0) return { error: '--topic을 쓰려면 --url <seed>가 1개 이상 필요합니다' };
-  const manual = validateManualTopic({ topic: topic.values[0], urls: url.values });
+  const manual = validateManualTopic({ topic: topic.values[0], urls: url.values, allowRepeat: allowRepeat || undefined });
   if ('error' in manual) return { error: manual.error };
   return { category, manual, publish };
 }

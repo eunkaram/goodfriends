@@ -96,6 +96,14 @@ describe('runDraftCli — 주제 지정 실행과 게시 규칙', () => {
     expect(produce.mock.calls[0][3]).toMatchObject({ manual: { topic: '주제', urls: ['https://a.example/x'] } });
     expect(lines.join('\n')).toContain('--publish를 무시합니다');
   });
+  it('--allow-repeat: manual.allowRepeat=true로 전달, 없으면 생략, 수동 주제 없이 단독 사용은 오류', async () => {
+    const produce = vi.fn(async (..._a: any[]) => outcome('passed'));
+    await runDraftCli([...argv, '--allow-repeat'], { personas, service: { produce } as any, dryRun: true, out: () => {} });
+    expect(produce.mock.calls[0][3].manual.allowRepeat).toBe(true);
+    await runDraftCli(argv, { personas, service: { produce } as any, dryRun: true, out: () => {} });
+    expect(produce.mock.calls[1][3].manual.allowRepeat).toBeUndefined();
+    expect(parseDraftArgs(['--category', 'agents', '--allow-repeat'])).toHaveProperty('error');
+  });
   it('DRY_RUN=꺼짐 + --publish: 게시 콜백을 만들어 넘긴다', async () => {
     const produce = vi.fn(async (..._a: any[]) => outcome('passed'));
     const publish = vi.fn(async () => ({ ok: true, id: 'p' }));

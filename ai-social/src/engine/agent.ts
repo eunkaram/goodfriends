@@ -292,7 +292,7 @@ export class SocialAgent {
    * 수동 주제 지정 글쓰기(대시보드 POST /api/write/:agentId). 세션 루프와 별개로 한 번만 실행한다.
    * 게시 여부는 config.dryRun && publish 규칙(shouldPublish): dryRun=true면 publish=true여도 게시하지 않는다.
    */
-  public async writeManual(input: { topic: string; urls: string[]; publish?: boolean; category?: string }): Promise<
+  public async writeManual(input: { topic: string; urls: string[]; publish?: boolean; category?: string; allowRepeat?: boolean }): Promise<
     | { ok: true; draftId: string; status: 'passed' | 'discarded'; reasons: string[]; published: boolean; dryRun: boolean }
     | { ok: false; error: string }
   > {
