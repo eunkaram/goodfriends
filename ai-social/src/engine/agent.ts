@@ -2,7 +2,9 @@ import type { AgentPersona, CommunityCategory, CommunityComment, CommunityPost }
 import { config } from '../config.js';
 import { GoodfriendsClient } from '../client/goodfriends-client.js';
 import { LlmClient } from '../llm/llm-client.js';
-import type { PublishMode, WriterService } from '../writer/service.js';
+import { validateManualTopic, type ManualTopic } from '../writer/manual.js';
+import { shouldPublish, type PublishMode, type WriterService } from '../writer/service.js';
+import { summarizeDiscardReasons } from '../writer/summary.js';
 import { StateManager } from './state.js';
 import type { PersonaRegistry } from '../personas/registry.js';
 import { filterOwnPosts, canInteractWithPost, isFellowAgentPost } from './interaction-rules.js';
@@ -212,18 +214,28 @@ export class SocialAgent {
 
   /**
    * 새 글 1편: writer 파이프라인(리서치→작성→검증→이미지→최종 게이트)을 돌려 drafts에 저장한다.
-   * DRY_RUN이면 게시하지 않고, 아니면 passed만 createPost로 올린다. 반환: 게시/저장한 글 제목 또는 null.
+   * DRY_RUN이면 게시하지 않고, 아니면 passed만 createPost로 올린다.
+   * 수동 주제 지정(manual)이면 게시 여부는 shouldPublish(config.dryRun, publish): dryRun=true면 절대 게시하지 않는다.
+   * 반환: title(게시/저장한 글 제목, 아니면 null), note(세션 요약에 쓸 한 줄: 폐기·게시 실패 사유), draftId.
    */
-  private async writeNewPost(targetCategory: CommunityCategory, sessionId: string): Promise<string | null> {
-    const mode: PublishMode = this.dryRun
-      ? { dryRun: true }
-      : { dryRun: false, publish: (post) => this.client.createPost({ categoryId: targetCategory.id, title: post.title, body: post.body }) };
+  private async writeNewPost(
+    targetCategory: CommunityCategory,
+    sessionId: string,
+    manual?: { topic: ManualTopic; publish?: boolean }
+  ): Promise<{ title: string | null; note: string; draftId: string; status: 'passed' | 'discarded'; published: boolean; reasons: string[] }> {
+    const live = manual ? shouldPublish(this.dryRun, manual.publish) : !this.dryRun;
+    const mode: PublishMode = live
+      ? { dryRun: false, publish: (post) => this.client.createPost({ categoryId: targetCategory.id, title: post.title, body: post.body }) }
+      : { dryRun: true };
     const { draft, result, published } = await this.writer.produce(this.persona, targetCategory.slug, mode, {
       recentTexts: this.getRecentTexts(),
       feed: this.client,
+      manual: manual?.topic,
     });
+    const base = { draftId: draft.id, status: result.status, reasons: result.reasons, published: false };
 
     if (result.status !== 'passed') {
+      const note = `새 글 초안 폐기(${summarizeDiscardReasons(result.reasons)})`;
       this.stateManager.addLog({
         agentId: this.persona.id,
         agentName: this.persona.nickname,
@@ -232,10 +244,10 @@ export class SocialAgent {
         details: { draftId: draft.id, reasons: result.reasons, topic: result.topic },
         sessionId,
       });
-      return null;
+      return { ...base, title: null, note };
     }
 
-    if (this.dryRun) {
+    if (!live) {
       this.stateManager.addLog({
         agentId: this.persona.id,
         agentName: this.persona.nickname,
@@ -245,7 +257,7 @@ export class SocialAgent {
         details: { body: result.body, category: targetCategory.name, draftId: draft.id, dryRun: true },
         sessionId,
       });
-      return result.title;
+      return { ...base, title: result.title, note: '' };
     }
 
     if (published?.ok) {
@@ -260,7 +272,7 @@ export class SocialAgent {
         details: { body: result.body, category: targetCategory.name, draftId: draft.id },
         sessionId,
       });
-      return result.title;
+      return { ...base, title: result.title, note: '', published: true };
     }
 
     // 공감/댓글 실패는 항상 error 로그를 남기는데 글쓰기 실패만 조용히 넘어가던 버그가 있었다.
@@ -273,7 +285,28 @@ export class SocialAgent {
       details: { draftId: draft.id },
       sessionId,
     });
-    return null;
+    return { ...base, title: null, note: `새 글 게시 실패(${published?.error || '알 수 없는 오류'})` };
+  }
+
+  /**
+   * 수동 주제 지정 글쓰기(대시보드 POST /api/write/:agentId). 세션 루프와 별개로 한 번만 실행한다.
+   * 게시 여부는 config.dryRun && publish 규칙(shouldPublish): dryRun=true면 publish=true여도 게시하지 않는다.
+   */
+  public async writeManual(input: { topic: string; urls: string[]; publish?: boolean; category?: string }): Promise<
+    | { ok: true; draftId: string; status: 'passed' | 'discarded'; reasons: string[]; published: boolean; dryRun: boolean }
+    | { ok: false; error: string }
+  > {
+    const manual = validateManualTopic(input);
+    if ('error' in manual) return { ok: false, error: manual.error };
+    const slugs = input.category ? [input.category] : this.persona.preferredCategories;
+    if (shouldPublish(this.dryRun, input.publish) && !(await this.client.ensureAuthenticated())) {
+      return { ok: false, error: 'goodfriends 로그인/가입 실패' };
+    }
+    const category = await this.client.getPostingCategory(slugs);
+    if (!category) return { ok: false, error: `담당 카테고리(${slugs.join(', ')})를 서버 카테고리 목록에서 찾지 못했습니다` };
+    const sessionId = newSessionId();
+    const r = await this.writeNewPost(category, sessionId, { topic: manual, publish: input.publish });
+    return { ok: true, draftId: r.draftId, status: r.status, reasons: r.reasons, published: r.published, dryRun: this.dryRun };
   }
 
   /**
@@ -295,6 +328,8 @@ export class SocialAgent {
       this.stateManager.initOrUpdateState(this.persona.id, { sessionActive: true });
 
       let actionsDone: string[] = [];
+      /** 활동은 아니지만 요약에 남길 사유(글 초안 폐기·게시 실패) */
+      const notes: string[] = [];
 
       // 무드 드리프트: 현재 무드를 프롬프트 보정 문구로 변환 (아웃사이드 보이스 지적 — 감쇠 있어 무한 표류 안 함)
       const currentMood = this.stateManager.getAgentState(this.persona.id)?.moodDrift ?? 0;
@@ -546,12 +581,13 @@ export class SocialAgent {
             sessionId,
           });
         } else {
-          const title = await this.writeNewPost(targetCategory, sessionId);
-          if (title) actionsDone.push(this.dryRun ? `새 글 초안 저장('${title}', dry-run)` : `새 글 작성('${title}')`);
+          const written = await this.writeNewPost(targetCategory, sessionId);
+          if (written.title) actionsDone.push(this.dryRun ? `새 글 초안 저장('${written.title}', dry-run)` : `새 글 작성('${written.title}')`);
+          else if (written.note) notes.push(written.note); // 폐기·게시 실패도 요약에 사유와 함께 남긴다
         }
       }
 
-      const finalSummary = actionsDone.length > 0 ? actionsDone.join(', ') : '둘러보기 완료 (특이 반응 없음)';
+      const finalSummary = actionsDone.length + notes.length > 0 ? [...actionsDone, ...notes].join(', ') : '둘러보기 완료 (특이 반응 없음)';
       console.log(`✅ [Agent:${this.persona.nickname}] Session finished: ${finalSummary}`);
 
       // 무드 드리프트 갱신: 활동이 있었으면 살짝 들뜨고, 없었으면 살짝 가라앉음. 매 세션 원점으로 감쇠(무한 표류 방지).

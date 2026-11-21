@@ -8,6 +8,7 @@ import type { AgentScheduler } from '../engine/scheduler.js';
 import type { LlmClient } from '../llm/llm-client.js';
 import { fetchCategories } from '../client/goodfriends-client.js';
 import type { DraftStore } from '../writer/drafts.js';
+import { validateManualTopic } from '../writer/manual.js';
 
 export function createDashboardServer(
   registry: PersonaRegistry,
@@ -140,6 +141,28 @@ export function createDashboardServer(
     const { agentId } = req.params;
     const result = await scheduler.triggerAgent(agentId);
     res.json(result);
+  });
+
+  // 수동 주제 지정 글쓰기: body {topic, urls[], publish?, category?}. 완료까지 응답을 기다리고 draft id를 돌려준다.
+  // 게시 여부: config.dryRun이 true면 publish=true여도 절대 게시하지 않는다(drafts에만 저장). 대시보드는 127.0.0.1에만 바인드된다.
+  app.post('/api/write/:agentId', async (req, res) => {
+    const body = req.body ?? {};
+    const parsed = validateManualTopic({ topic: body.topic, urls: body.urls });
+    if ('error' in parsed) return res.status(400).json({ error: parsed.error });
+    if (body.publish !== undefined && typeof body.publish !== 'boolean') return res.status(400).json({ error: 'publish는 boolean이어야 합니다' });
+    if (body.category !== undefined && (typeof body.category !== 'string' || !/^[a-z0-9-]{1,40}$/.test(body.category))) {
+      return res.status(400).json({ error: 'category는 카테고리 slug여야 합니다' });
+    }
+    try {
+      const r = await scheduler.writeManual(req.params.agentId, { ...parsed, publish: body.publish, category: body.category });
+      if (!r.ok) return res.status(r.status).json({ error: r.error });
+      res.json({
+        draftId: r.draftId, status: r.status, reasons: r.reasons, published: r.published,
+        dryRun: r.dryRun,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message ?? String(err) });
+    }
   });
 
   app.post('/api/scheduler/start', (req, res) => {

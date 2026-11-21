@@ -16,3 +16,4 @@
 2026-11-20 ai-social-daemon 2회차 PASS → 커밋 — plutil·bash -n·심볼릭 링크 거부 재현 통과, 499 tests. sudo 경로(bootout/bootstrap)는 코드 리뷰로만 확인
 2026-11-20 docs-20261120 문서만 변경 확인(README·AGENTS·PLAN·ai-social/README), 설정 이름 config.ts와 대조 일치, 비밀값·새 내부 주소 없음 → 커밋. 서버 설정은 적용하지 않았으므로(데몬 미설치) install_summary 13절 기록 없음
 2026-11-20 ai-social-cleanup PASS → 커밋 — Bryan 삭제 승인, 434 tests·typecheck 통과, used_source_urls 스키마·externalSearchProb는 사용처 있어 유지. Bryan이 push 승인
+- 2026-11-20 ai-social-blog-quality: QA PASS(1회차, 낮음 7건). MIN_CITED_RATIO 0.35·가지치기(재평가 후 남은 위반 문장 삭제) 수용 — 남는 문장은 모두 직전 평가 통과분이라 허위 게시 위험 없음(QA 판단). 남은 낮음: 근접 중복이 값·부정만 다른 문장 제거, 마커 없는 문장 기계 대조에 섹션 카드 원문 포함, 출처 종류 정규식 오탐(초록·abstract·기사), 프롬프트 50% vs 하한 0.35.

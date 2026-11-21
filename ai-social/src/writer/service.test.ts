@@ -162,4 +162,39 @@ describe('WriterService', () => {
     await Promise.all([a.produce(persona, 'qna', { dryRun: true }), b.produce(persona, 'qna', { dryRun: true })]);
     expect(maxActive).toBe(1);
   });
+
+  it('produce: draft images JSON에 후보 수·탈락 사유가 저장된다', async () => {
+    const svc = make({ steps: steps({ attachImages: async (r) => ({ ...r, images: [], imageRejections: [{ url: 'https://x.example/a.png', reason: 'vision 부적합: 로고' }], imageReport: { candidates: 1, attached: 0, rejected: 1, sourcesWithImages: 1, sourcesTotal: 2, note: '후보 1개 모두 탈락(1건): vision 부적합' } }) }) });
+    const { draft } = await svc.produce(persona, 'qna', { dryRun: true });
+    expect(svc.drafts.get(draft.id)!.images).toEqual([
+      { kind: 'rejected', url: 'https://x.example/a.png', reason: 'vision 부적합: 로고' },
+      expect.objectContaining({ kind: 'summary', candidates: 1, note: expect.stringContaining('모두 탈락') }),
+    ]);
+  });
+});
+
+import { buildDraftImages, shouldPublish } from './service.js';
+
+describe('shouldPublish (config.dryRun && publish 규칙)', () => {
+  it('dryRun=true면 publish를 요청해도 절대 게시하지 않는다', () => {
+    expect(shouldPublish(true, true)).toBe(false);
+    expect(shouldPublish(true, false)).toBe(false);
+    expect(shouldPublish(true, undefined)).toBe(false);
+  });
+  it('dryRun=false여도 publish를 명시해야 게시한다', () => {
+    expect(shouldPublish(false, true)).toBe(true);
+    expect(shouldPublish(false, false)).toBe(false);
+    expect(shouldPublish(false, undefined)).toBe(false);
+  });
+});
+
+describe('buildDraftImages (이미지 0장 원인 기록)', () => {
+  it('붙인 이미지 + 탈락 후보({kind:rejected}) + 요약({kind:summary})을 한 배열에 담는다', () => {
+    const att = { sectionIndex: 0, url: 'https://c.example/i.png', sourceUrl: 'u', credit: 'c', caption: 'x', reason: 'r' };
+    const report = { candidates: 3, attached: 1, rejected: 2, sourcesWithImages: 1, sourcesTotal: 2, note: '' };
+    expect(buildDraftImages({ images: [att], imageRejections: [{ url: 'https://d.example/a.png', reason: '너무 작음' }], imageReport: report })).toEqual([
+      att, { kind: 'rejected', url: 'https://d.example/a.png', reason: '너무 작음' }, { kind: 'summary', ...report },
+    ]);
+    expect(buildDraftImages({ images: [], imageRejections: [] })).toEqual([]);
+  });
 });

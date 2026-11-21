@@ -13,7 +13,8 @@
 | ai-social-integrate | 에이전트 세션의 글쓰기를 writer 파이프라인으로 교체 + 드라이런 모드 + 대시보드 초안 보기 | 완료(961a86e) | qa | .agents/qa/ai-social-integrate-1.md |
 | ai-social-daemon | LaunchDaemon plist 템플릿·설치 스크립트 (`ai-social/deploy/`, 실행은 Bryan) | 완료(a0a1628, 2회차) | qa | .agents/qa/ai-social-daemon-2.md |
 | docs-20261120 | 문서 갱신 (START bde092b..HEAD 기준, README·AGENTS.md·PLAN.md·docs/·ai-social/README.md) | 완료(4ad3d67) | 오케스트레이터 확인 | .agents/handoff/docs-20261120.md |
-| ai-social-cleanup | 미사용 Reafy 코드 삭제 (Bryan 요청·승인 2026-11-20) | 완료(커밋 참조) | qa | .agents/qa/ai-social-cleanup-1.md |
+| ai-social-cleanup | 미사용 Reafy 코드 삭제 (Bryan 요청·승인 2026-11-20) | 완료(82dbb26) | qa | .agents/qa/ai-social-cleanup-1.md |
+| ai-social-blog-quality | 블로그형 전문 글 프롬프트 + 마무리 품질 수정 + 주제 지정 실행 (Bryan 요청 2026-11-20) | 완료(커밋 예정, 1회차) | qa | .agents/qa/ai-social-blog-quality-1.md |
 
 ## 작업 상세
 

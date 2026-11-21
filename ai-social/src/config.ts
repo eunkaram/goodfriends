@@ -15,8 +15,8 @@ export const config = {
   writer: {
     // 글 1편(주제 선정~이미지)의 전체 데드라인(ms). 초과하면 abort하고 discarded('deadline').
     deadlineMs: intEnv('WRITER_DEADLINE_MS', 40 * 60 * 1000, 1000),
-    // 글 1편에서 허용하는 LLM(chat·vision) 호출 수 상한. 초과하면 abort하고 discarded('llm-limit').
-    maxLlmCalls: intEnv('WRITER_MAX_LLM_CALLS', 150),
+    // 글 1편에서 허용하는 LLM(chat·vision) 호출 수 상한. 상세한 글(사실 카드 추출 청크 8×출처 8, 검수 배치)을 위해 150→250. 초과하면 abort하고 discarded('llm-limit').
+    maxLlmCalls: intEnv('WRITER_MAX_LLM_CALLS', 250),
   },
   goodfriends: {
     baseUrl: process.env.GOODFRIENDS_BASE_URL || 'http://127.0.0.1:3011',

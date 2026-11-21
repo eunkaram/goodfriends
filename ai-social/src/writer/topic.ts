@@ -78,7 +78,7 @@ function tokens(t: string): Set<string> {
 }
 
 /** 주제 관련도: 단어 겹침(Jaccard)과 바이그램 유사도 중 큰 값. */
-function relatedness(a: string, b: string): number {
+export function relatedness(a: string, b: string): number {
   const ta = tokens(a);
   const tb = tokens(b);
   let inter = 0;

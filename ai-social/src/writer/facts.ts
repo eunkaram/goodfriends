@@ -21,8 +21,14 @@ export interface FactsOptions {
   minSources?: number; // 3
   maxSources?: number; // 8
   chunkChars?: number; // 6000
-  maxChunks?: number; // 4
-  maxFactsPerSource?: number; // 6
+  /** 원문 청크 처리 상한. 기본 8(60,000자 원문 상한 ≈ 10청크 중 앞 48,000자). 예전 4(24,000자)는 긴 README·문서의 뒷부분을 놓쳤다 */
+  maxChunks?: number; // 8
+  /** 청크 하나에서 요청할 사실 수. 기본 8 */
+  maxFactsPerChunk?: number; // 8
+  /** 원문 하나당 보관할 사실 카드 상한. 기본 16(예전 6) — 상세한 글에 필요한 재료 */
+  maxFactsPerSource?: number; // 16
+  /** true면 주제(첫 후보) 원문이 실패해도 다른 원문으로 진행한다(수동 주제 지정: seed 중 하나만 성공해도 됨) */
+  topicOptional?: boolean;
   /** 원문 가져오기 시도 횟수 상한(보충 포함). 기본 14 */
   maxAttempts?: number;
 }
@@ -34,6 +40,9 @@ export interface FactsResult {
 }
 
 const MIN_QUOTE_CHARS = 12;
+export const DEFAULT_MAX_CHUNKS = 8;
+export const DEFAULT_MAX_FACTS_PER_CHUNK = 8;
+export const DEFAULT_MAX_FACTS_PER_SOURCE = 16;
 
 /** 공백 정규화(연속 공백·개행 → 한 칸, 양끝 제거) + 유니코드 NFC. */
 export function normalizeWs(s: string): string {
@@ -115,7 +124,7 @@ function buildMessages(article: ArticleContent, chunk: string, idx: number, tota
         '당신은 원문에서 검증 가능한 사실만 뽑는 리서치 보조입니다. 반드시 JSON만 출력하세요.\n' +
         `형식: {"facts":[{"claim":"한국어 한 문장으로 정리한 사실","quote":"원문에서 글자 그대로 복사한 문장"}]}\n` +
         `규칙: quote는 아래 원문에 있는 문장을 한 글자도 바꾸지 말고 그대로 복사(번역·요약·말줄임 금지, 원문 언어 유지). ` +
-        `claim은 quote가 직접 뒷받침하는 내용만, 원문에 없는 추측·평가·수치 금지. 중요한 사실 최대 ${maxFacts}개. 사실이 없으면 {"facts":[]}.`,
+        `claim은 quote가 직접 뒷받침하는 내용만, 원문에 없는 추측·평가·수치 금지. 설명 글의 재료가 되도록 개념·정의, 동작 방식, 설치·사용 절차(명령·설정 이름), 설계 이유, 제약·주의점, 비교 내용을 골고루 포함해 중요한 사실 최대 ${maxFacts}개. 사실이 없으면 {"facts":[]}.`,
     },
     {
       role: 'user',
@@ -126,14 +135,15 @@ function buildMessages(article: ArticleContent, chunk: string, idx: number, tota
 
 /** 원문 하나 → 검증된 사실 카드. LLM 오류·파싱 실패는 해당 청크만 건너뛴다(예외 없음). */
 export async function extractFactsFromArticle(article: ArticleContent, deps: Omit<FactsDeps, 'fetchArticle'>, opts: FactsOptions = {}): Promise<FactCard[]> {
-  const maxFacts = opts.maxFactsPerSource ?? 6;
-  const chunks = chunkText(article.text, Math.max(50, opts.chunkChars ?? 6000)).slice(0, opts.maxChunks ?? 4);
+  const maxFacts = opts.maxFactsPerSource ?? DEFAULT_MAX_FACTS_PER_SOURCE;
+  const perChunk = opts.maxFactsPerChunk ?? DEFAULT_MAX_FACTS_PER_CHUNK;
+  const chunks = chunkText(article.text, Math.max(50, opts.chunkChars ?? 6000)).slice(0, opts.maxChunks ?? DEFAULT_MAX_CHUNKS);
   const raw: { claim: string; quote: string }[] = [];
   for (let i = 0; i < chunks.length; i++) {
     try {
-      const reply = await deps.llm.chat(buildMessages(article, chunks[i], i, chunks.length, maxFacts), true, {
+      const reply = await deps.llm.chat(buildMessages(article, chunks[i], i, chunks.length, perChunk), true, {
         timeoutMs: deps.timeoutMs ?? config.llm.longTimeoutMs,
-        maxTokens: 2048,
+        maxTokens: 3072,
       });
       const parsed = parseFactResponse(reply);
       if (!parsed) {
@@ -204,7 +214,8 @@ export async function buildResearchBundle(selection: TopicSelection, deps: Facts
     facts.push(...cards);
   }
 
-  if (!topicOk) return { bundle: null, reason: '주제 원문에서 검증된 사실을 얻지 못함' };
+  if (!topicOk && !opts.topicOptional) return { bundle: null, reason: '주제 원문에서 검증된 사실을 얻지 못함' };
+  if (sources.length === 0) return { bundle: null, reason: '사용 가능한 원문이 없음' };
   if (sources.length < minSources) return { bundle: null, reason: `사용 가능한 원문 ${sources.length}건 < ${minSources}건` };
   return { bundle: { category: selection.category, topic: selection.topic, sources, facts } };
 }

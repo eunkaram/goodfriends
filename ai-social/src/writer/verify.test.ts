@@ -101,7 +101,7 @@ function scripted(verdictFor: (s: string) => string, fixer: (m: any) => string) 
 }
 
 describe('verifyDraft 흐름', () => {
-  const good = { text: '릴리스 노트 보니까 v0.12.3이 11월 4일에 나왔다.', cardIds: ['F1'] };
+  const good = { text: '릴리스 노트 보니까 v0.12.3이 11월 4일에 나왔다.', cardIds: ['F1', 'F3'] };
 
   it('위반 없으면 passed (수정 호출 없음)', async () => {
     const llm = scripted(() => 'supported', () => { throw new Error('호출되면 안 됨'); });
@@ -128,12 +128,19 @@ describe('verifyDraft 흐름', () => {
     expect(r.draft.sections[0].paragraphs[0]).toHaveLength(1);
   });
 
-  it('수정해도 여전히 위반이면 discarded + 사유', async () => {
+  it('재작성해도 여전히 위반이면 재검수 뒤 그 문장을 가지치기(삭제)하고, 남은 문장만으로 passed', async () => {
     const bad = { text: 'v0.13.0이 나왔다.', cardIds: ['F1'] };
-    const llm = scripted(() => 'supported', () => JSON.stringify({ action: 'rewrite', text: 'v0.14.0이 나왔다. [F1]' }));
+    let fixCalls = 0;
+    const llm = scripted(() => 'supported', () => { fixCalls++; return JSON.stringify({ action: 'rewrite', text: 'v0.14.0이 나왔다. [F1]' }); });
     const r = await verifyDraft(makeBundle(), draftOf([good, bad]), persona, { llm });
-    expect(r.status).toBe('discarded');
-    expect(r.reasons.join()).toContain('버전 "0.14.0"');
+    expect(r.status).toBe('passed');
+    expect(fixCalls).toBe(1); // 재작성은 1회, 재검수 뒤 남은 위반 문장은 LLM 없이 가지치기(삭제)
+    expect(r.review.rounds).toBe(2);
+    expect(r.review.fixes.map((f) => f.after)).toEqual(['v0.14.0이 나왔다.', null]);
+    expect(r.draft.sections[0].paragraphs.flat().map((x) => x.text)).toEqual([good.text]);
+    // 위반 문장만 남은 글은 삭제 후 본문이 비어 폐기
+    const only = await verifyDraft(makeBundle(), draftOf([bad]), persona, { llm });
+    expect(only.status).toBe('discarded');
   });
 
   it('수정 응답이 깨지면 문장이 남아 재검증에서 폐기', async () => {
@@ -149,7 +156,7 @@ describe('verifyDraft 흐름', () => {
   });
 
   it('리뷰어 JSON 파싱이 계속 실패하면 폐기(review-parse-failed), 재시도는 1회', async () => {
-    const llm = mockLlm((m) => (sys(m).includes('사실 확인 검수자') ? JSON.stringify({ results: [{ id: 'F1', supported: true }] }) : 'not json'));
+    const llm = mockLlm((m) => (sys(m).includes('사실 확인 검수자') ? JSON.stringify({ results: [{ id: 'F1', supported: true }, { id: 'F3', supported: true }] }) : 'not json'));
     const r = await verifyDraft(makeBundle(), draftOf([good]), persona, { llm });
     expect(r.status).toBe('discarded');
     expect(r.reasons[0]).toContain('review-parse-failed');
@@ -202,7 +209,7 @@ describe('마크다운 잔여 검사(#5)', () => {
 });
 
 describe('verifyDraft — 제목·소제목·마커 규칙 (QA #2 #3 #6)', () => {
-  const good = { text: '릴리스 노트 보니까 v0.12.3이 11월 4일에 나왔다.', cardIds: ['F1'] };
+  const good = { text: '릴리스 노트 보니까 v0.12.3이 11월 4일에 나왔다.', cardIds: ['F1', 'F3'] };
   /** 리뷰어: 항목 텍스트별 verdict/factual 지정 */
   function llmWith(judge: (text: string, kind: string) => { verdict?: string; factual?: boolean }, fixer: () => string = () => JSON.stringify({ action: 'delete' })) {
     return mockLlm((m) => {
@@ -253,13 +260,13 @@ describe('verifyDraft — 제목·소제목·마커 규칙 (QA #2 #3 #6)', () =>
   it('factual 필드를 생략하면 사실 주장으로 간주(fail-closed)', async () => {
     const op = { text: '개인적으론 꽤 반갑다.', cardIds: [] };
     const llm = llmWith(() => ({}) , () => 'nope');
-    // factual 기본 true → 위반, 수정 불가 → 폐기
+    // factual 기본 true → 위반, 수정 불가 → 마지막 라운드에서 삭제(근거 없는 사실 주장 문장은 남지 않는다)
     const r = await verifyDraft(makeBundle(), draftOf([good, op]), persona, { llm });
-    expect(r.status).toBe('discarded');
-    expect(r.reasons.join()).toContain('마커가 없는');
+    expect(r.review.fixes[0].reasons.join()).toContain('마커가 없는');
+    expect(r.draft.sections[0].paragraphs.flat().map((x) => x.text)).toEqual([good.text]);
   });
   it('마커 문장 비율이 낮으면 discarded (최종 관문)', async () => {
-    const ops = [1, 2, 3].map((n) => ({ text: `의견 ${n}번이다.`.replace(/\d/, '') , cardIds: [] }));
+    const ops = ['가', '나', '다'].map((n) => ({ text: `의견 ${n}이다.`, cardIds: [] }));
     const llm = llmWith((t) => (t === good.text ? {} : { factual: false }));
     const r = await verifyDraft(makeBundle(), draftOf([good, ...ops]), persona, { llm });
     expect(r.status).toBe('discarded');
@@ -273,7 +280,7 @@ describe('verifyDraft — 제목·소제목·마커 규칙 (QA #2 #3 #6)', () =>
   });
   it('리뷰어가 일부 항목만 판정하면 누락 항목은 위반', async () => {
     const llm = mockLlm((m) => {
-      if (sys(m).includes('사실 확인 검수자')) return JSON.stringify({ results: [{ id: 'F1', supported: true }] });
+      if (sys(m).includes('사실 확인 검수자')) return JSON.stringify({ results: [{ id: 'F1', supported: true }, { id: 'F3', supported: true }] });
       if (sys(m).includes('팩트체크 리뷰어')) return JSON.stringify({ reviews: [{ i: 1, verdict: 'supported', factual: true }] }); // 제목만
       if (sys(m).includes('고치는 중')) return JSON.stringify({ action: 'delete' });
       return undefined;
@@ -300,10 +307,10 @@ describe('verifyDraft — 제목·소제목·마커 규칙 (QA #2 #3 #6)', () =>
     const r = await verifyDraft(makeBundle(), draftOf([good, ghost]), persona, { llm: llmWith(() => ({ factual: true })) });
     // factual 주장으로 판정 → 위반 → 삭제 수정, 살아남은 문장의 cardIds엔 F9가 없다
     expect(r.review.fixes[0].before).toBe(ghost.text);
-    expect(r.draft.sections[0].paragraphs.flat().flatMap((x) => x.cardIds)).toEqual(['F1']);
+    expect(r.draft.sections[0].paragraphs.flat().flatMap((x) => x.cardIds)).toEqual(['F1', 'F3']);
     const stuck = await verifyDraft(makeBundle(), draftOf([good, ghost]), persona, { llm: llmWith(() => ({ factual: true }), () => 'nope') });
-    expect(stuck.status).toBe('discarded');
-    expect(stuck.reasons.join()).toContain('마커가 없는');
+    expect(stuck.review.fixes[0].reasons.join()).toContain('마커가 없는');
+    expect(stuck.draft.sections[0].paragraphs.flat().map((x) => x.text)).toEqual([good.text]);
   });
   it('존재하지 않는 카드 id만 단 문장은 인용 비율에 포함되지 않는다(#1)', async () => {
     const ghosts = [1, 2].map((n) => ({ text: `의견 ${'가나'[n - 1]}이다.`, cardIds: ['F9'] }));
@@ -324,11 +331,11 @@ describe('verifyDraft — 제목·소제목·마커 규칙 (QA #2 #3 #6)', () =>
     expect(fixed.review.fixes[0].reasons.join()).toContain('마크다운 잔여: 볼드/취소선');
     expect(fixed.draft.sections[0].paragraphs.flat().map((x) => x.text)).toContain('굵게 쓴 문장이다.');
     const stuck = await verifyDraft(makeBundle(), draftOf([good, md]), persona, { llm: llmWith(() => ({}), () => 'nope') });
-    expect(stuck.status).toBe('discarded');
-    expect(stuck.reasons.join()).toContain('마크다운 잔여: 볼드/취소선');
+    expect(stuck.review.fixes[0].reasons.join()).toContain('마크다운 잔여: 볼드/취소선');
+    expect(stuck.draft.sections[0].paragraphs.flat().map((x) => x.text)).toEqual([good.text]); // 못 고친 문장은 삭제(마크다운 잔여가 본문에 남지 않는다)
   });
-  it('MIN_CITED_RATIO 경계: 정확히 0.5는 통과, 그 미만은 폐기(#3)', async () => {
-    expect(MIN_CITED_RATIO).toBe(0.5);
+  it('MIN_CITED_RATIO 경계(0.35): 1/2 통과, 1/3 폐기, 3/8 통과(#3)', async () => {
+    expect(MIN_CITED_RATIO).toBe(0.35);
     const op = (n: string) => ({ text: `의견 ${n}이다.`, cardIds: [] as string[] });
     const llm = llmWith((t) => (t === good.text ? {} : { factual: false }));
     const half = await verifyDraft(makeBundle(), draftOf([good, op('가')]), persona, { llm });
@@ -340,5 +347,132 @@ describe('verifyDraft — 제목·소제목·마커 규칙 (QA #2 #3 #6)', () =>
     expect(finalGate(draftOf([good, op('가')]), cards)).toEqual([]);
     expect(finalGate(draftOf([good, op('가'), op('나')]), cards).join()).toContain('비율');
     expect(finalGate(draftOf([good, good, op('가'), op('나')]), cards)).toEqual([]); // 2/4
+    const cited = (n: string) => ({ text: `사실 ${n}이다.`, cardIds: ['F1', 'F3'] });
+    expect(finalGate(draftOf([cited('가'), cited('나'), cited('다'), op('1'), op('2'), op('3'), op('4'), op('5')]), cards)).toEqual([]); // 3/8 = 0.375
+    expect(finalGate(draftOf([cited('가'), cited('나'), op('1'), op('2'), op('3'), op('4'), op('5'), op('6')]), cards).join()).toContain('비율'); // 2/8 = 0.25
   });
 });
+
+describe('verifyDraft — 블로그 품질 개선(ai-social-blog-quality)', () => {
+  const good = { text: '릴리스 노트 보니까 v0.12.3이 11월 4일에 나왔다.', cardIds: ['F1', 'F3'] };
+  function llmWith(judge: (text: string) => { verdict?: string; factual?: boolean } = () => ({}), fixer: (m: any) => string = () => JSON.stringify({ action: 'delete' })) {
+    return mockLlm((m) => {
+      if (sys(m).includes('사실 확인 검수자')) return JSON.stringify({ results: [1, 2, 3].map((n) => ({ id: `F${n}`, supported: true })) });
+      if (sys(m).includes('팩트체크 리뷰어')) {
+        const lines = [...usr(m).matchAll(/^(\d+)\. \(([^)]*)\) \[근거: [^\]]*\] (.*)$/gm)];
+        return JSON.stringify({ reviews: lines.map((l) => ({ i: Number(l[1]), sentence: l[3], cardIds: [], note: 'n', factual: true, verdict: 'supported', ...judge(l[3]) })) });
+      }
+      if (sys(m).includes('고치는 중')) return fixer(m);
+      return undefined;
+    });
+  }
+  const d = (sentences: { text: string; cardIds: string[] }[], title = 'Ollama 새 버전 정리') => ({ title, sections: [{ factIds: ['F1', 'F2', 'F3'], paragraphs: [sentences] }] }) as Draft;
+
+  it('서로 다른 출처(도메인) 2곳 미만이면 discarded — 단일 출처 사유가 기록된다', async () => {
+    const single = { text: '릴리스 노트 보니까 v0.12.3이 11월 4일에 나왔다.', cardIds: ['F1'] };
+    const r = await verifyDraft(makeBundle(), d([single, { text: 'GPT-OSS 지원도 붙었다.', cardIds: ['F2'] }]), persona, { llm: llmWith() });
+    expect(r.status).toBe('discarded');
+    expect(r.reasons.join()).toContain('출처(도메인)가 1곳 < 2곳');
+    const two = await verifyDraft(makeBundle(), d([good]), persona, { llm: llmWith() });
+    expect(two.status).toBe('passed');
+  });
+  it('같은 도메인의 서로 다른 페이지 두 개는 1곳으로 센다', () => {
+    const b = makeBundle();
+    b.facts[2].url = 'https://a.example/other';
+    expect(finalGate(d([{ text: '논문과 릴리스를 같이 봤다.', cardIds: ['F1', 'F3'] }]), buildCardRefs(b)).join()).toContain('1곳 < 2곳');
+  });
+  it('제목 형식 위반([...] 머리표·저장소 경로)은 finalGate에서도 막고, 수정(rewrite)으로 고쳐지면 통과', async () => {
+    expect(finalGate(d([good], '[Local LLM] foo/bar 모델 정리'), buildCardRefs(makeBundle())).join()).toContain('제목');
+    const llm = llmWith(() => ({}), () => JSON.stringify({ action: 'rewrite', text: 'Ollama 새 버전을 읽어 본 메모 [F1]' }));
+    const r = await verifyDraft(makeBundle(), d([good], '[Local LLM] microsoft/aion 모델 카드 정리'), persona, { llm });
+    expect(r.status).toBe('passed');
+    expect(r.draft.title).toBe('Ollama 새 버전을 읽어 본 메모');
+    expect(r.review.fixes[0].reasons.join()).toContain('머리표');
+  });
+  it('수정문이 원문장을 되풀이해 두 문장으로 오면 원문장 중복을 걷어낸다(revision 중복 제거)', async () => {
+    const bad = { text: 'v0.13.0이 나왔다.', cardIds: ['F1', 'F3'] };
+    const llm = llmWith(() => ({}), () => JSON.stringify({ action: 'rewrite', text: 'v0.13.0이 나왔다. v0.12.3이 11월 4일에 나왔다. [F1]' }));
+    const r = await verifyDraft(makeBundle(), d([good, bad]), persona, { llm });
+    // 수정문 "v0.12.3이 11월 4일에 나왔다."는 good 문장과 거의 같으므로 중복 제거 → 남는 문장 중복 없음
+    const texts = r.draft.sections[0].paragraphs.flat().map((s) => s.text);
+    expect(new Set(texts).size).toBe(texts.length);
+    expect(texts.filter((t) => t.includes('v0.13.0'))).toEqual([]);
+  });
+  it('수정 문장이 같은 문단의 다른 문장과 거의 같으면 삽입하지 않는다', async () => {
+    const dup = { text: '릴리스 노트 보니까 v0.12.3이 11월 4일에 나왔다고 한다.', cardIds: ['F1', 'F3'] };
+    const bad = { text: 'v0.13.0이 나왔다.', cardIds: ['F1', 'F3'] };
+    const llm = llmWith(() => ({}), () => JSON.stringify({ action: 'rewrite', text: '릴리스 노트 보니까 v0.12.3이 11월 4일에 나왔다. [F1]' }));
+    const r = await verifyDraft(makeBundle(), d([dup, bad]), persona, { llm });
+    expect(r.draft.sections[0].paragraphs.flat().map((s) => s.text)).toEqual([dup.text]);
+  });
+  it('최종 본문의 근접 중복 문장은 하나만 남고(review.polish에 기록), 마커 제거 공백도 정리된다', async () => {
+    const a = { text: '모델은 소형 언어 모델로 정의되어 있고 특정 작업에 특화되어 있다 .', cardIds: ['F1', 'F3'] };
+    const b = { text: '모델은 소형 언어 모델로 정의되어 있으며 특정 작업에 특화되어 있다.', cardIds: ['F1'] };
+    const r = await verifyDraft(makeBundle(), d([a, b, good]), persona, { llm: llmWith() });
+    expect(r.status).toBe('passed');
+    expect(r.review.polish?.removedDuplicates).toHaveLength(1);
+    expect(r.draft.sections[0].paragraphs.flat().map((s) => s.text)).toEqual(['모델은 소형 언어 모델로 정의되어 있고 특정 작업에 특화되어 있다.', good.text]);
+  });
+  it('출처 종류 대조: 모델 카드 근거 문장이 "릴리스 노트"라 하면 위반 → 수정으로 고쳐지면 통과, 못 고치면 폐기', async () => {
+    const bundle = makeBundle();
+    bundle.facts[0].url = bundle.sources[0].url = 'https://huggingface.co/microsoft/Aion-1.0-Instruct-2.3B';
+    bundle.facts[1].url = 'https://huggingface.co/microsoft/Aion-1.0-Instruct-2.3B';
+    const wrong = { text: '릴리스 노트에는 v0.12.3이 11월 4일에 나왔다고 적혀 있다.', cardIds: ['F1'] };
+    const other = { text: '새 방법이 MMLU에서 12% 향상됐다고 한다.', cardIds: ['F3'] };
+    const fixed = await verifyDraft(bundle, d([wrong, other]), persona, { llm: llmWith(() => ({}), () => JSON.stringify({ action: 'rewrite', text: '모델 카드에는 v0.12.3이 11월 4일에 나왔다고 적혀 있다. [F1]' })) });
+    expect(fixed.status).toBe('passed');
+    expect(fixed.review.fixes[0].reasons.join()).toContain('출처 종류 표현 불일치');
+    expect(fixed.draft.sections[0].paragraphs.flat()[0].text).toContain('모델 카드');
+    const stuck = await verifyDraft(bundle, d([wrong, other]), persona, { llm: llmWith(() => ({}), () => 'nope') });
+    // 못 고치면 삭제 → 남은 문장 하나(논문)만 인용돼 출처 도메인 1곳이라 폐기. 위반 사유는 수정 기록에 남는다
+    expect(stuck.status).toBe('discarded');
+    expect(stuck.review.fixes[0].reasons.join()).toContain('"릴리스 노트"');
+    expect(stuck.reasons.join()).toContain('1곳 < 2곳');
+  });
+  it('리뷰어 프롬프트에 출처 표현 정확성 항목이 있고 카드에 [출처 종류]가 표시된다', () => {
+    const { system, user } = buildReviewerPrompts([{ kind: 'sentence', text: '모델 카드에 있다.', cardIds: ['F1'] }], buildCardRefs(makeBundle()), '2026-11-20');
+    expect(system).toContain('출처 표현 정확성');
+    expect(system).toContain('릴리스 노트');
+    expect(user).toContain('[출처 종류:');
+  });
+  it('항목이 많으면 리뷰어를 배치로 나눠 호출하고 결과 순서를 유지한다', async () => {
+    const words = ['사과', '바다', '구름', '기차', '도서관', '고양이', '시계', '우산', '기타', '정원', '노트북', '커피', '지도', '자전거', '달력', '창문', '의자', '거울', '여권', '카메라', '피아노', '연필', '다리', '호수', '등대', '엽서', '풍선', '열쇠', '상자', '나무', '모래', '안경', '장갑', '지갑', '사진', '악기', '약속', '편지', '바람', '무지개'];
+    const many = words.map((w, i) => ({ text: `${w}에 관한 ${words[(i + 7) % 40]} 이야기와 ${words[(i + 19) % 40]} 설명을 따로 적어 둔다.`, cardIds: ['F1', 'F3'] }));
+    const llm = llmWith();
+    const r = await verifyDraft(makeBundle(), d(many.slice(0, 40)), persona, { llm });
+    expect(llm.calls.filter((c) => sys(c.messages).includes('팩트체크 리뷰어')).length).toBe(2); // 제목 1 + 문장 30여 개 → 30 + 나머지
+    expect(r.status).toBe('passed');
+    expect(r.review.rounds).toBe(1);
+    expect(r.review.sentences.length).toBeGreaterThan(30); // 검수 전 다듬기에서 근접 중복이 빠져 40보다 조금 적을 수 있다
+  });
+  it('연결 문장이 글 제목·출처 제목에 나온 대상 이름을 다시 불러도 기계 대조 위반이 아니다(새 사실 아님)', async () => {
+    const link = { text: 'Ollama 쪽 설명은 여기까지 하고 이제 논문 쪽으로 넘어가 본다.', cardIds: [] };
+    const llm = llmWith((t) => (t === link.text ? { factual: false } : {}));
+    const r = await verifyDraft(makeBundle(), d([good, link]), persona, { llm });
+    expect(r.review.fixes).toEqual([]);
+    expect(r.status).toBe('passed');
+    // 반대로 어디에도 없는 새 이름·숫자를 연결 문장에 넣으면 여전히 위반
+    const bad = { text: 'Mistral 얘기도 3가지 더 있다.', cardIds: [] };
+    const r2 = await verifyDraft(makeBundle(), d([good, bad]), persona, { llm: llmWith((t) => (t === bad.text ? { factual: false } : {})) });
+    expect(r2.review.fixes[0]?.reasons.join()).toContain('기계 대조');
+  });
+  it('가지치기: 재작성문도 위반이면 삭제하고, 제목처럼 삭제 못 하는 위반이 남으면 discarded', async () => {
+    const over = { text: '이 모델은 모든 작업에서 최고라고 한다.', cardIds: ['F1', 'F3'] };
+    let fixCalls = 0; // 첫 수정문은 여전히 과장 → 재검수에서 걸려 가지치기로 삭제된다. 두 번째 fixer 응답은 쓰이지 않는다
+    const llm = llmWith(
+      (t) => (t.includes('최고') || t.includes('더 낫다') ? { verdict: 'overstated' } : {}),
+      () => JSON.stringify(++fixCalls === 1 ? { action: 'rewrite', text: '이 모델은 다른 모델보다 더 낫다고 한다. [F1]' } : { action: 'delete' })
+    );
+    const r = await verifyDraft(makeBundle(), d([good, over]), persona, { llm });
+    expect(r.status).toBe('passed');
+    expect(r.review.rounds).toBe(2);
+    expect(r.review.fixes).toHaveLength(2);
+    expect(r.draft.sections[0].paragraphs.flat().map((s) => s.text)).toEqual([good.text]);
+    // 제목 위반은 삭제할 수 없어 못 고치면 폐기
+    const stuck = await verifyDraft(makeBundle(), d([good], '[Local LLM] 정리'), persona, { llm: llmWith(() => ({}), () => 'nope') });
+    expect(stuck.status).toBe('discarded');
+    expect(stuck.reasons.join()).toContain('머리표');
+    expect(stuck.review.rounds).toBe(2);
+  });
+});
+

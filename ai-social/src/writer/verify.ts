@@ -4,6 +4,8 @@
  */
 import { buildPersonaPromptPrefix } from '../llm/persona-prompt.js';
 import type { AgentPersona } from '../types.js';
+import { REWRITE_DUPLICATE_THRESHOLD, distinctDomains, headingViolations, isNearDuplicate, polishDraft, titleViolations, type PolishReport } from './quality.js';
+import { sourceKindViolations } from './source-kind.js';
 import type { ResearchBundle } from './types.js';
 import {
   findMarkdownResidue,
@@ -29,7 +31,7 @@ export interface FactToken {
 }
 
 const NAME_STOPLIST = new Set(
-  ['the', 'a', 'an', 'this', 'that', 'it', 'api', 'ai', 'llm', 'llms', 'gpu', 'cpu', 'url', 'json', 'ui', 'ux', 'sdk', 'os', 'faq', 'tip', 'ok'].map((s) => s)
+  ['the', 'a', 'an', 'this', 'that', 'it', 'api', 'ai', 'llm', 'llms', 'gpu', 'cpu', 'url', 'json', 'ui', 'ux', 'sdk', 'os', 'faq', 'tip', 'ok', 'readme', 'ram', 'vram', 'rest', 'http', 'https', 'yaml', 'cli', 'gui', 'ide', 'ssd'].map((s) => s)
 );
 
 /** 소문자로 쓰여도 모델·제품명으로 보는 알려진 이름(일반 영단어는 넣지 않는다). */
@@ -174,6 +176,9 @@ export class ReviewParseError extends Error {
 }
 
 const REASONING_MAX_TOKENS = 8000;
+/** 한 번의 검수 호출에 담는 카드·문장 수 상한(상세한 긴 글에서도 응답이 잘리지 않게). */
+const CLAIM_BATCH = 20;
+const REVIEW_BATCH = 20;
 
 /** LLM 응답 → {id → {supported, note}}. 구조가 틀리면 null. */
 export function parseClaimSupport(raw: string): Map<string, { supported: boolean; note: string }> | null {
@@ -208,20 +213,24 @@ export async function checkClaimSupport(cardIds: string[], cards: Map<string, Ca
   const system = `당신은 사실 확인 검수자입니다. ${DATA_ONLY_NOTICE}
 각 카드의 "주장"이 <원문> 인용에 실제로 들어 있는 내용인지 판정하세요. 인용에 없는 내용을 덧붙였거나, 인용보다 더 강하게(단정·일반화·수치 변경) 말했으면 supported=false입니다.
 JSON으로만 출력: {"results":[{"id":"F1","supported":true,"note":"한 줄 이유"}]}  (모든 카드를 빠짐없이)`;
-  const raw = await deps.llm.chat(
-    [
-      { role: 'system', content: system },
-      { role: 'user', content: renderCardsForPrompt(toAsk) },
-    ],
-    true,
-    { timeoutMs: deps.timeoutMs, maxTokens: REASONING_MAX_TOKENS, reasoning: true }
-  );
-  const parsed = parseClaimSupport(raw);
-  if (!parsed) throw new ReviewParseError('claim 지지 검사 응답을 파싱하지 못했다');
-  for (const c of toAsk) {
-    const r = parsed.get(c.id);
-    if (!r) throw new ReviewParseError(`claim 지지 검사 응답에 ${c.id}가 없다`);
-    if (!r.supported) invalid.push({ id: c.id, reason: `claim이 quote로 뒷받침되지 않음${r.note ? `: ${r.note}` : ''}` });
+  // 카드가 많으면(상세 글) 응답이 잘리지 않도록 배치로 나눠 묻는다.
+  for (let i = 0; i < toAsk.length; i += CLAIM_BATCH) {
+    const batch = toAsk.slice(i, i + CLAIM_BATCH);
+    const raw = await deps.llm.chat(
+      [
+        { role: 'system', content: system },
+        { role: 'user', content: renderCardsForPrompt(batch) },
+      ],
+      true,
+      { timeoutMs: deps.timeoutMs, maxTokens: REASONING_MAX_TOKENS, reasoning: true }
+    );
+    const parsed = parseClaimSupport(raw);
+    if (!parsed) throw new ReviewParseError('claim 지지 검사 응답을 파싱하지 못했다');
+    for (const c of batch) {
+      const r = parsed.get(c.id);
+      if (!r) throw new ReviewParseError(`claim 지지 검사 응답에 ${c.id}가 없다`);
+      if (!r.supported) invalid.push({ id: c.id, reason: `claim이 quote로 뒷받침되지 않음${r.note ? `: ${r.note}` : ''}` });
+    }
   }
   return invalid;
 }
@@ -287,13 +296,15 @@ export function buildReviewerPrompts(entries: ReviewEntry[], cards: Map<string, 
 - unsupported: 카드에 없는 사실(숫자·이름·사용 경험·벤치마크 포함)을 말한다.
 - overstated: 카드보다 강하게 단정하거나 일반화했다.
 - outdated: 카드 날짜 기준으로 오래됐는데 "최신/현재/방금"처럼 말한다. (오늘: ${today})
+- 출처 표현 정확성: 항목이 출처의 종류를 지칭하면(릴리스 노트·README·모델 카드·논문·공식 블로그·문서·기사 등) 근거 카드의 [출처 종류]와 같아야 합니다. 다르게 부르면(예: 모델 카드 자료를 "릴리스 노트"라고 함) unsupported이고 note에 올바른 종류를 적으세요.
+- 의견·해석 문장은 사실 주장과 구분되어 있으면(예: "~로 보인다", "내 생각엔") 근거 카드 없이도 factual=false, supported입니다. 다만 그 안에 카드에 없는 수치·비교·경험이 섞여 있으면 unsupported입니다.
 factual: 그 항목이 사실을 주장하면 true, 사실 주장이 없는 순수 의견·감상·연결 문장이면 false. 근거 카드가 없는 항목이 factual=true면 위반입니다.
 JSON으로만 출력(모든 항목을 빠짐없이): {"reviews":[{"i":1,"sentence":"항목 그대로","verdict":"supported","factual":true,"cardIds":["F1"],"note":"한 줄 이유"}]}`;
   const user = `[카드]\n${cardBlock || '(없음)'}\n\n<문장목록>\n${list}\n</문장목록>`;
   return { system, user };
 }
 
-async function runReviewer(
+async function runReviewerBatch(
   entries: ReviewEntry[],
   cards: Map<string, CardRef>,
   deps: WriterDeps & { now?: Date }
@@ -315,6 +326,18 @@ async function runReviewer(
     deps.log?.(`[verify] 리뷰어 JSON 파싱 실패 (시도 ${attempt + 1})`);
   }
   throw new ReviewParseError('리뷰어 응답을 파싱하지 못했다');
+}
+
+/** 항목이 많으면 REVIEW_BATCH개씩 나눠 검수한다(항목 순서 유지). */
+async function runReviewer(
+  entries: ReviewEntry[],
+  cards: Map<string, CardRef>,
+  deps: WriterDeps & { now?: Date }
+): Promise<(SentenceReview | undefined)[]> {
+  if (entries.length <= REVIEW_BATCH) return runReviewerBatch(entries, cards, deps);
+  const out: (SentenceReview | undefined)[] = [];
+  for (let i = 0; i < entries.length; i += REVIEW_BATCH) out.push(...(await runReviewerBatch(entries.slice(i, i + REVIEW_BATCH), cards, deps)));
+  return out;
 }
 
 // ── 평가·수정 ───────────────────────────────────────────────────────
@@ -347,20 +370,29 @@ function listSentences(draft: Draft): { ref: UnitRef; sentence: DraftSentence }[
   return out;
 }
 
-/** passed 최소 조건: 마커(근거 카드)가 붙은 문장 비율. 사실 위주의 정리 글이므로 절반 이상은 근거가 있어야 한다. */
-export const MIN_CITED_RATIO = 0.5;
+
+/**
+ * passed 최소 조건: 마커(근거 카드)가 붙은 문장 비율. 블로그 글은 연결 문장·의견이 늘어 0.5 → 0.35로 낮췄다(프로브: 상세한 글은 31/66 ≈ 0.47).
+ * 마커 없는 문장은 리뷰어가 "사실 주장 없음(factual=false)"으로 명시하고 기계 대조(숫자·이름)도 통과해야 하므로 이 비율은 하한 안전장치다.
+ */
+export const MIN_CITED_RATIO = 0.35;
+/** passed 최소 조건: 서로 다른 출처 도메인 2곳 이상 인용(출처 깊이). */
+export const MIN_SOURCE_DOMAINS = 2;
 
 async function evaluate(draft: Draft, cards: Map<string, CardRef>, deps: WriterDeps & { now?: Date }): Promise<EvalResult> {
   const violations: Violation[] = [];
-  const entries: { ref: UnitRef; entry: ReviewEntry; evidence: string[] }[] = [];
+  const entries: { ref: UnitRef; entry: ReviewEntry; evidence: string[]; fallbackIds: string[] }[] = [];
+  // 글 제목·출처 제목에 나오는 이름(주제 대상 이름)은 연결·소개 문장에서 다시 불러도 새 사실이 아니다.
+  const titleEvidence = [draft.title, ...new Set([...cards.values()].map((c) => c.card.sourceTitle))];
 
   const allFactIds = [...new Set(draft.sections.flatMap((s) => s.factIds))];
-  entries.push({ ref: { kind: 'title' }, entry: { kind: 'title', text: draft.title, cardIds: allFactIds }, evidence: evidenceFor(allFactIds, cards) });
+  entries.push({ ref: { kind: 'title' }, entry: { kind: 'title', text: draft.title, cardIds: allFactIds }, evidence: evidenceFor(allFactIds, cards), fallbackIds: allFactIds });
   draft.sections.forEach((sec, s) => {
-    if (sec.heading) entries.push({ ref: { kind: 'heading', s }, entry: { kind: 'heading', text: sec.heading, cardIds: sec.factIds }, evidence: evidenceFor(sec.factIds, cards) });
+    if (sec.heading) entries.push({ ref: { kind: 'heading', s }, entry: { kind: 'heading', text: sec.heading, cardIds: sec.factIds }, evidence: [...evidenceFor(sec.factIds, cards), ...titleEvidence], fallbackIds: sec.factIds });
   });
   for (const u of listSentences(draft)) {
-    entries.push({ ref: u.ref, entry: { kind: 'sentence', text: u.sentence.text, cardIds: u.sentence.cardIds }, evidence: evidenceFor(u.sentence.cardIds, cards) });
+    const secIds = u.ref.kind === 'sentence' ? draft.sections[u.ref.s].factIds : [];
+    entries.push({ ref: u.ref, entry: { kind: 'sentence', text: u.sentence.text, cardIds: u.sentence.cardIds }, evidence: [...evidenceFor(u.sentence.cardIds.length > 0 ? u.sentence.cardIds : secIds, cards), ...titleEvidence], fallbackIds: secIds });
   }
 
   const reviews = await runReviewer(entries.map((e) => e.entry), cards, deps);
@@ -372,6 +404,13 @@ async function evaluate(draft: Draft, cards: Map<string, CardRef>, deps: WriterD
     const machine = machineCheck(e.entry.text, e.evidence).map((m) => `기계 대조: ${m}이(가) 근거 카드 quote/원문에 없음`);
     const reasons = [...machine];
     for (const r of findMarkdownResidue(e.entry.text)) reasons.push(`마크다운 잔여: ${r}`);
+    if (e.entry.kind === 'title') reasons.push(...titleViolations(e.entry.text));
+    if (e.entry.kind === 'heading') reasons.push(...headingViolations(e.entry.text));
+    {
+      // 출처 종류 표현 대조: 문장은 자기 근거 카드(없으면 섹션 카드), 소제목은 섹션 카드, 제목은 전체 카드
+      const kindIds = e.entry.cardIds.length > 0 ? e.entry.cardIds : e.fallbackIds;
+      reasons.push(...sourceKindViolations(e.entry.text, kindIds.map((id) => cards.get(id)).filter((c): c is CardRef => !!c)));
+    }
     const rv = reviews[i];
     if (!rv) reasons.push('리뷰어가 이 항목을 판정하지 않음');
     else {
@@ -387,7 +426,7 @@ async function evaluate(draft: Draft, cards: Map<string, CardRef>, deps: WriterD
   return { violations, sentences };
 }
 
-/** 위반이 없어도 passed 전에 거는 최종 관문: 마커 문장 비율, 출처 1개 이상. 위반 사유 목록(비면 통과). */
+/** 위반이 없어도 passed 전에 거는 최종 관문: 마커 문장 비율, 서로 다른 출처 도메인 2곳 이상, 제목 형식. 위반 사유 목록(비면 통과). */
 export function finalGate(draft: Draft, cards: Map<string, CardRef>): string[] {
   const sentences = listSentences(draft).map((u) => u.sentence);
   const reasons: string[] = [];
@@ -396,8 +435,13 @@ export function finalGate(draft: Draft, cards: Map<string, CardRef>): string[] {
   if (cited / sentences.length < MIN_CITED_RATIO) {
     reasons.push(`근거 마커가 붙은 문장 비율 ${cited}/${sentences.length} < ${MIN_CITED_RATIO}`);
   }
-  const urls = new Set(sentences.flatMap((s) => s.cardIds).map((id) => cards.get(id)?.card.url).filter(Boolean));
+  const urls = new Set(sentences.flatMap((s) => s.cardIds).map((id) => cards.get(id)?.card.url).filter((u): u is string => !!u));
   if (urls.size < 1) reasons.push('사용된 출처가 없다');
+  else {
+    const domains = distinctDomains(urls);
+    if (domains.length < MIN_SOURCE_DOMAINS) reasons.push(`인용된 서로 다른 출처(도메인)가 ${domains.length}곳 < ${MIN_SOURCE_DOMAINS}곳 (단일 출처 글은 폐기: ${domains.join(', ') || '없음'})`);
+  }
+  for (const v of titleViolations(draft.title)) reasons.push(`제목: ${v}`);
   return reasons;
 }
 
@@ -425,7 +469,7 @@ async function fixViolation(
   const system = `${buildPersonaPromptPrefix(persona, 'post')}
 
 검수에서 지적된 문장 하나를 고치는 중입니다. ${DATA_ONLY_NOTICE}
-규칙: 사실 카드의 <원문>에 있는 내용만 쓰세요. 숫자·버전·날짜·이름을 새로 만들지 말고, 지어낸 사용 경험·벤치마크를 넣지 마세요. 마크다운·URL 없이 플레인 텍스트 한 문장(또는 짧은 두 문장)으로, 근거 카드 id를 [F3]처럼 끝에 붙이세요. 카드로 살릴 수 없으면 삭제하세요.
+규칙: 사실 카드의 <원문>에 있는 내용만 쓰세요. 숫자·버전·날짜·이름을 새로 만들지 말고, 지어낸 사용 경험·벤치마크를 넣지 마세요. 마크다운·URL 없이 플레인 텍스트로, 근거 카드 id를 [F3]처럼 끝에 붙이세요. text에는 고친 문장 하나만 넣으세요 — 원래 문장을 그대로 다시 쓰거나 덧붙이지 말고(수정문이 원문장을 대체합니다), 종결 부호로 끝내세요. 출처 종류(릴리스 노트·README·모델 카드·논문 등)를 말할 때는 카드의 [출처 종류]와 같게 쓰거나 종류를 빼세요. 제목이면 사람이 쓴 블로그 제목처럼(대괄호 머리표·owner/repo 경로 금지). 카드로 살릴 수 없으면 삭제하세요.
 JSON으로만 출력: {"action":"rewrite","text":"고친 문장 [F1]"} 또는 {"action":"delete"}`;
   const user = `[고칠 문장]: ${v.text}\n[지적 사유]\n${v.reasons.map((r) => `- ${r}`).join('\n')}\n\n[사실 카드]\n${cardBlock}`;
   const raw = await deps.llm.chat(
@@ -448,7 +492,12 @@ async function applyFixes(
   violations: Violation[],
   cards: Map<string, CardRef>,
   persona: AgentPersona,
-  deps: WriterDeps
+  deps: WriterDeps,
+  /**
+   * true면 가지치기(prune): 문장·소제목 위반을 LLM 없이 삭제하고 제목은 건드리지 않는다.
+   * 재작성 1회 + 재검수 후에도 남은 위반 문장을 빼고 간다 — 남는 문장은 모두 "지금 그 모습 그대로" 검수를 통과한 것이다.
+   */
+  prune = false
 ): Promise<{ draft: Draft; fixes: FixRecord[] }> {
   const next: Draft = JSON.parse(JSON.stringify(draft));
   const fixes: FixRecord[] = [];
@@ -456,6 +505,13 @@ async function applyFixes(
 
   for (const v of violations) {
     if (v.unit.kind === 'sentence') continue;
+    if (prune) {
+      if (v.unit.kind === 'heading') {
+        delete next.sections[v.unit.s].heading;
+        fixes.push({ before: v.text, after: null, reasons: v.reasons });
+      }
+      continue; // 제목은 삭제할 수 없다 → 호출부가 남은 제목 위반으로 폐기한다
+    }
     const res = await fixViolation(v, draft, cards, persona, deps);
     const rewritten = res?.action === 'rewrite' ? parseSectionText(res.text, new Set(cards.keys()))[0]?.map((x) => x.text).join(' ') : undefined;
     if (v.unit.kind === 'title') {
@@ -472,10 +528,18 @@ async function applyFixes(
   const ordered = [...sentenceViolations].sort((a, b) => b.unit.s - a.unit.s || b.unit.p - a.unit.p || b.unit.q - a.unit.q);
   for (const v of ordered) {
     const { s, p, q } = v.unit;
-    const res = await fixViolation(v, draft, cards, persona, deps);
+    const res = prune ? { action: 'delete' as const } : await fixViolation(v, draft, cards, persona, deps);
     let replacement: DraftSentence[] = [];
     if (res?.action === 'rewrite') {
       replacement = parseSectionText(res.text, new Set(draft.sections[s].factIds)).flat();
+      // 수정문은 원문장을 "대체"한다. LLM이 원문장을 되풀이해 덧붙인 경우(수정문 + 원문장)를 걷어낸다.
+      if (replacement.length > 1) {
+        const distinct = replacement.filter((r) => !isNearDuplicate(r.text, v.text, REWRITE_DUPLICATE_THRESHOLD));
+        if (distinct.length > 0) replacement = distinct;
+      }
+      // 글 전체의 다른 문장과 사실상 같은 문장이면 넣지 않는다.
+      const others = next.sections.flatMap((sec, si) => sec.paragraphs.flatMap((para, pi) => para.filter((_, qi) => !(si === s && pi === p && qi === q)))).map((x) => x.text);
+      replacement = replacement.filter((r, ri) => !others.some((o) => isNearDuplicate(o, r.text, REWRITE_DUPLICATE_THRESHOLD)) && !replacement.slice(0, ri).some((x) => isNearDuplicate(x.text, r.text, REWRITE_DUPLICATE_THRESHOLD)));
     } else if (res === null) {
       continue; // 수정 불가 → 그대로 두고 재검증에서 걸리게 한다
     }
@@ -495,10 +559,12 @@ export interface ReviewReport {
   invalidCards: CardInvalidation[];
   /** 마지막 평가 기준 문장별 결과 */
   sentences: ReviewedSentence[];
-  /** 수정 1회에서 바뀐 것 */
+  /** 수정·가지치기에서 바뀐 것(after=null은 삭제) */
   fixes: FixRecord[];
-  /** 평가 라운드 수(1 또는 2) */
+  /** 평가 라운드 수(1 또는 2). 2라운드 뒤 남은 위반 문장은 가지치기로 삭제 */
   rounds: number;
+  /** 마무리 다듬기(공백·구두점·마침표 보정, 근접 중복 문장 제거) 결과 */
+  polish?: PolishReport;
 }
 
 export interface VerifyResult {
@@ -525,11 +591,24 @@ export async function verifyDraft(
     for (const para of sec.paragraphs) for (const s of para) s.cardIds = s.cardIds.filter((id) => cards.has(id));
   }
   const gated = (d: Draft): VerifyResult => {
-    const g = finalGate(d, cards);
-    return g.length === 0 ? { status: 'passed', draft: d, reasons: [], review } : discard(g);
+    // 마무리: 새 사실 없이 다듬기·중복 제거만 하므로 검수 뒤에 해도 안전하다. 제거 후에도 최종 관문을 다시 통과해야 한다.
+    const polished = polishDraft(d);
+    review.polish = {
+      removedDuplicates: [...(review.polish?.removedDuplicates ?? []), ...polished.report.removedDuplicates],
+      tidied: (review.polish?.tidied ?? 0) + polished.report.tidied,
+    };
+    draft = polished.draft;
+    const g = finalGate(draft, cards);
+    return g.length === 0 ? { status: 'passed', draft, reasons: [], review } : discard(g);
   };
 
   if (draft.sections.every((s) => s.paragraphs.length === 0)) return discard(['본문이 비었다']);
+  // 검수 전에 먼저 다듬는다: 공백·마침표 보정, 같은 내용을 되풀이한 근접 중복 문장 제거(중복 문장이 검수 위반·LLM 호출을 늘리지 않게)
+  {
+    const pre = polishDraft(draft);
+    draft = pre.draft;
+    review.polish = pre.report;
+  }
 
   // 1) claim 지지 검사 → 무효 카드를 문장 근거에서 제거
   try {
@@ -548,7 +627,8 @@ export async function verifyDraft(
     for (const cid of bad) cards.delete(cid);
   }
 
-  // 2) 평가 → 3) 수정 1회 → 4) 재평가
+  // 2) 평가 → 3) 위반 수정(재작성·삭제) 1회 → 4) 재평가 → 5) 아직 남은 위반 문장은 가지치기(삭제)
+  //    가지치기 뒤 남는 문장은 모두 "그 모습 그대로" 직전 평가를 통과한 것이다(제목 위반이 남으면 폐기).
   let result: EvalResult;
   try {
     result = await evaluate(draft, cards, deps);
@@ -564,6 +644,16 @@ export async function verifyDraft(
     result = await evaluate(draft, cards, deps);
     review.rounds = 2;
     review.sentences = result.sentences;
+
+    if (result.violations.length > 0) {
+      const pruned = await applyFixes(draft, result.violations, cards, persona, deps, true);
+      draft = pruned.draft;
+      review.fixes.push(...pruned.fixes);
+      if (draft.sections.length === 0) return discard(['가지치기 후 본문이 비었다']);
+      const titleLeft = result.violations.filter((v) => v.unit.kind === 'title');
+      if (titleLeft.length > 0) return discard(titleLeft.map((v) => `"${v.text.slice(0, 40)}": ${v.reasons.join('; ')}`));
+      result = { ...result, violations: [] };
+    }
   } catch (err) {
     if (err instanceof ReviewParseError) return discard([`review-parse-failed: ${err.message}`]);
     throw err;

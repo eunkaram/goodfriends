@@ -26,14 +26,14 @@ describe('validateOutline', () => {
     expect(o.lengthHint).toBe('short');
   });
   it('섹션 수 상한이 없다(10개도 통과)', () => {
-    const sections = Array.from({ length: 10 }, () => ({ purpose: 'p', factIds: ['F1'] }));
-    expect(validateOutline({ title: 'T', sections }, ids).sections).toHaveLength(10);
+    const sections = Array.from({ length: 10 }, (_, i) => ({ purpose: 'p', factIds: [`F${i + 1}`] }));
+    expect(validateOutline({ title: 'T', sections }, new Set(sections.map((s) => s.factIds[0]))).sections).toHaveLength(10);
   });
 });
 
 describe('generateOutline', () => {
   it('첫 응답이 무효면 피드백과 함께 1회 재시도', async () => {
-    const good = JSON.stringify({ title: '제목', angle: '관점', lengthHint: 'short', sections: [{ purpose: 'p', factIds: ['F1'] }] });
+    const good = JSON.stringify({ title: '제목', angle: '관점', lengthHint: 'short', sections: [{ purpose: 'p', factIds: ['F1', 'F3'] }] });
     let n = 0;
     const llm = mockLlm(() => (n++ === 0 ? JSON.stringify({ title: 'x', sections: [{ purpose: 'p', factIds: ['F99'] }] }) : good));
     const o = await generateOutline(makeBundle(), persona, { llm });
@@ -44,5 +44,60 @@ describe('generateOutline', () => {
   it('두 번 다 실패하면 throw', async () => {
     const llm = mockLlm(() => 'not json');
     await expect(generateOutline(makeBundle(), persona, { llm })).rejects.toThrow(OutlineError);
+  });
+});
+
+describe('개요 품질 규칙 (ai-social-blog-quality)', () => {
+  const ids3 = new Set(['F1', 'F2', 'F3', 'F4']);
+  const domainOf = (id: string) => (id === 'F3' || id === 'F4' ? 'b.example' : 'a.example');
+
+  it('제목 형식 위반(머리표·저장소 경로)이면 OutlineError', () => {
+    const base = { sections: [{ purpose: 'p', factIds: ['F1', 'F2'] }] };
+    expect(() => validateOutline({ ...base, title: '[Local LLM] 모델 정리' }, ids3)).toThrow(/제목 형식 위반.*머리표/);
+    expect(() => validateOutline({ ...base, title: 'microsoft/Aion-1.0 정리' }, ids3)).toThrow(/저장소 경로/);
+    expect(validateOutline({ ...base, title: '소형 모델 Aion을 읽어 보니' }, ids3).title).toBe('소형 모델 Aion을 읽어 보니');
+  });
+  it('카드가 2장 미만인 섹션은 만들지 않는다(전부 부족하면 남긴다)', () => {
+    const o = validateOutline({ title: 'T', sections: [{ purpose: 'a', factIds: ['F1', 'F2'] }, { purpose: 'b', factIds: ['F3'] }] }, ids3);
+    expect(o.sections.map((s) => s.purpose)).toEqual(['a']);
+    const all = validateOutline({ title: 'T', sections: [{ purpose: 'a', factIds: ['F1'] }, { purpose: 'b', factIds: ['F3'] }] }, ids3);
+    expect(all.sections).toHaveLength(2);
+  });
+  it('문서식 소제목(번호·마침표)은 버리고, role을 보존한다', () => {
+    const o = validateOutline({ title: 'T', sections: [{ heading: '1. 모델 개요', role: 'Intro', purpose: 'p', factIds: ['F1', 'F2'] }, { heading: '설치는 이렇게 흘러간다', purpose: 'q', factIds: ['F3', 'F4'] }] }, ids3);
+    expect(o.sections[0].heading).toBeUndefined();
+    expect(o.sections[0].role).toBe('intro');
+    expect(o.sections[1].heading).toBe('설치는 이렇게 흘러간다');
+  });
+  it('번들에 도메인이 2곳 이상인데 개요가 1곳 카드만 쓰면 OutlineError(2개 도메인 조건)', () => {
+    const one = { title: 'T', sections: [{ purpose: 'a', factIds: ['F1', 'F2'] }] };
+    expect(() => validateOutline(one, ids3, { domainOf })).toThrow(/서로 다른 출처/);
+    const two = { title: 'T', sections: [{ purpose: 'a', factIds: ['F1', 'F2'] }, { purpose: 'b', factIds: ['F3', 'F4'] }] };
+    expect(validateOutline(two, ids3, { domainOf }).sections).toHaveLength(2);
+    // 번들 자체가 1곳뿐이면 요구하지 않는다(다른 단계에서 discarded 사유로 기록)
+    expect(validateOutline(one, new Set(['F1', 'F2']), { domainOf }).sections).toHaveLength(1);
+  });
+  it('같은 카드를 여러 섹션에 배정하면 뒤 섹션에서 빼고(정리 의견 섹션만 재사용 가능), 모자라면 그 섹션을 버린다', () => {
+    const o = validateOutline({ title: 'T', sections: [
+      { purpose: 'a', factIds: ['F1', 'F2'] },
+      { purpose: 'b', factIds: ['F2', 'F3', 'F4'] },
+      { role: 'opinion', purpose: 'c', factIds: ['F1', 'F2'] },
+      { purpose: 'd', factIds: ['F1', 'F3'] },
+    ] }, ids3);
+    expect(o.sections.map((s) => s.factIds)).toEqual([['F1', 'F2'], ['F3', 'F4'], ['F1', 'F2']]);
+  });
+  it('프롬프트: 서사 구성·도입·설치 사용 흐름·제목 규칙·2곳 출처 요구가 들어 있다', async () => {
+    const llm = mockLlm(() => JSON.stringify({ title: '제목', angle: 'a', sections: [{ purpose: 'p', factIds: ['F1', 'F3'] }] }));
+    await generateOutline(makeBundle(), persona, { llm });
+    const sysPrompt = llm.calls[0].messages[0].content;
+    for (const phrase of ['도입', '설치·사용 흐름', '장단점·한계', '정리 의견', '2장 이상', '2곳 이상', '[Local LLM]', 'owner/repo', '용어는 처음 나올 때']) expect(sysPrompt).toContain(phrase);
+  });
+  it('제목 위반 응답이면 피드백과 함께 다시 요청하고 3번까지 시도한다', async () => {
+    let n = 0;
+    const llm = mockLlm(() => JSON.stringify({ title: n++ < 2 ? '[Local LLM] 정리' : '정리한 글', sections: [{ purpose: 'p', factIds: ['F1', 'F3'] }] }));
+    const o = await generateOutline(makeBundle(), persona, { llm });
+    expect(o.title).toBe('정리한 글');
+    expect(llm.calls).toHaveLength(3);
+    expect(llm.calls[1].messages[1].content).toContain('제목 형식 위반');
   });
 });

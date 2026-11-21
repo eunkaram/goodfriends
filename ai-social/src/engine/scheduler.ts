@@ -156,6 +156,15 @@ export class AgentScheduler {
     }
   }
 
+  /** 수동 주제 지정 글쓰기(대시보드 API). 에이전트가 없거나 꺼져 있으면 오류. 게시 여부 규칙은 SocialAgent.writeManual 참고. */
+  public async writeManual(agentId: string, input: { topic: string; urls: string[]; publish?: boolean; category?: string }) {
+    const agent = this.agents.get(agentId);
+    if (!agent) return { ok: false as const, status: 404, error: 'Agent not found' };
+    if (agent.persona.enabled === false) return { ok: false as const, status: 409, error: '꺼져 있는 에이전트입니다.' };
+    const r = await agent.writeManual(input);
+    return r.ok ? r : { ...r, status: 400 };
+  }
+
   public reloadPersonas(): void {
     this.initAgents();
   }

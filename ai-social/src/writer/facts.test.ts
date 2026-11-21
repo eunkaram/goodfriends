@@ -172,3 +172,42 @@ describe('buildResearchBundle', () => {
     expect(fa.mock.calls[0][1]).toMatchObject({ title: 'Cand 1', summary: 'S' });
   });
 });
+
+describe('사실 카드 추출량 (ai-social-blog-quality)', () => {
+  // 서로 다른 문장 N개를 가진 긴 원문(청크 8개 이상)
+  const sentence = (i: number) => `Sentence number ${i} explains design detail ${i} of the system in depth.`;
+  const longText = Array.from({ length: 240 }, (_, i) => sentence(i)).join('\n');
+  const echoLlm = (log: string[] = []): FactLlm => ({
+    chat: vi.fn(async (messages: any[]) => {
+      log.push(messages[0].content);
+      const chunk: string = messages[1].content;
+      const lines = [...chunk.matchAll(/Sentence number (\d+) explains/g)].slice(0, 20).map((m) => ({ claim: `문장 ${m[1]}`, quote: sentence(Number(m[1])) }));
+      return JSON.stringify({ facts: lines });
+    }),
+  });
+
+  it('기본값: 청크 8개까지 처리하고 원문당 카드 16장까지 보관(예전 4청크·6장)', async () => {
+    const llm = echoLlm();
+    const cards = await extractFactsFromArticle(article('https://a.test/long', longText), { llm }, { chunkChars: 1000 });
+    expect((llm.chat as any).mock.calls).toHaveLength(8);
+    expect(cards).toHaveLength(16);
+  });
+  it('옵션으로 줄일 수 있고, 프롬프트는 청크당 8개 요청 + 설명 재료(정의·절차·제약) 유도', async () => {
+    const prompts: string[] = [];
+    const llm = echoLlm(prompts);
+    const cards = await extractFactsFromArticle(article('https://a.test/long', longText), { llm }, { chunkChars: 1000, maxChunks: 2, maxFactsPerSource: 40, maxFactsPerChunk: 5 });
+    expect((llm.chat as any).mock.calls).toHaveLength(2);
+    expect(prompts[0]).toContain('최대 5개');
+    expect(prompts[0]).toContain('설치·사용 절차');
+    expect(cards.length).toBeLessThanOrEqual(40);
+  });
+  it('topicOptional: 첫 후보(주제) 원문이 실패해도 다른 원문으로 번들을 만든다(수동 주제 지정)', async () => {
+    const selection: TopicSelection = { category: 'agents', topic: cand(1), related: [cand(2)], rest: [] };
+    const fetchArticleFn = async (u: string) => (u.endsWith('/1') ? null : article(u));
+    const llm: FactLlm = { chat: vi.fn().mockResolvedValue(reply([GOOD])) };
+    const strict = await buildResearchBundle(selection, { llm, fetchArticle: fetchArticleFn }, { minSources: 1 });
+    expect(strict.bundle).toBeNull();
+    const loose = await buildResearchBundle(selection, { llm, fetchArticle: fetchArticleFn }, { minSources: 1, topicOptional: true });
+    expect(loose.bundle?.sources.map((s) => s.url)).toEqual(['https://a.test/2']);
+  });
+});

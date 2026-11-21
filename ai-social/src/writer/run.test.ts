@@ -198,4 +198,59 @@ describe('runWriterPipeline', () => {
     expect(r.status).toBe('discarded');
     expect(r.reasons[0]).toContain('pipeline-error: db locked');
   });
+
+  it('수동 주제 지정: pickTopic을 건너뛰고 seed를 topic으로, registry 후보를 보충(rest)으로 쓰며 minSources=2·topicOptional로 번들을 만든다', async () => {
+    const pick = vi.fn();
+    let seen: any = null;
+    let seenOpts: any = null;
+    deps.manual = { topic: '에이전트 구조 정리', urls: ['https://github.com/acme/tool', 'https://b.example/doc'] };
+    deps.collect = async () => [{ title: 'Agents guide', url: 'https://n.example/1', sourceId: 'rss:x', publishedAt: null }];
+    deps.steps = stubSteps({
+      pickTopic: pick,
+      buildResearchBundle: async (sel, _d, opts) => {
+        seen = sel;
+        seenOpts = opts;
+        return { bundle: makeBundle() };
+      },
+    });
+    const r = await runWriterPipeline(persona, 'agents', deps);
+    expect(pick).not.toHaveBeenCalled();
+    expect(seen.topic).toMatchObject({ title: '에이전트 구조 정리', url: 'https://github.com/acme/tool' });
+    expect(seen.related.map((c: any) => c.url)).toEqual(['https://b.example/doc']);
+    expect(seen.rest.map((c: any) => c.url)).toEqual(['https://n.example/1']);
+    expect(seenOpts).toEqual({ minSources: 2, topicOptional: true });
+    expect(r.status).toBe('passed');
+    expect(r.topic).toEqual({ url: 'https://github.com/acme/tool', title: '에이전트 구조 정리' });
+  });
+
+  it('수동 주제 지정 + 실제 사실 단계: GitHub 저장소 seed는 README(API)를 가져온다', async () => {
+    const urls: string[] = [];
+    const readme = `# Tool\n\n${'Tool is an agent runtime that runs local models and exposes a REST API for developers. '.repeat(5)}`;
+    const fetchImpl = async (u: string) => {
+      urls.push(u);
+      if (/^https:\/\/api\.github\.com\/repos\/acme\/[a-z]+\/readme/.test(u)) return new Response(readme);
+      return new Response('', { status: 404 });
+    };
+    const http = new HttpClient({ fetchImpl: fetchImpl as any, hostMinGapMs: {} });
+    const llm = mockLlm((m) => {
+      const q = 'Tool is an agent runtime that runs local models and exposes a REST API for developers.';
+      return JSON.stringify({ facts: [{ claim: 'Tool은 에이전트 런타임이다', quote: q }] });
+    });
+    let bundleSources: string[] = [];
+    const run = await runWriterPipeline(persona, 'agents', {
+      db, llm, http, robots: new RobotsChecker(http), collect: async () => [],
+      manual: { topic: 'Tool 구조', urls: ['https://github.com/acme/tool', 'https://github.com/acme/other'] },
+      steps: { writePost: async (b) => { bundleSources = b.sources.map((s) => s.url); return passedWrite({ status: 'discarded', reasons: ['stop'] }); }, attachImages: async (r) => r as any },
+    });
+    expect(urls[0]).toBe('https://api.github.com/repos/acme/tool/readme');
+    expect(bundleSources).toEqual(['https://github.com/acme/tool', 'https://github.com/acme/other']);
+    expect(run.reasons).toEqual(['stop']);
+  });
+
+  it('이미지 요약(imageReport)을 결과에 담는다', async () => {
+    const report = { candidates: 0, attached: 0, rejected: 0, sourcesWithImages: 0, sourcesTotal: 2, note: '이미지 후보 0개' };
+    deps.steps = stubSteps({ attachImages: async (r) => ({ ...r, images: [], imageRejections: [], imageReport: report }) });
+    const r = await runWriterPipeline(persona, 'qna', deps);
+    expect(r.imageReport).toEqual(report);
+  });
 });

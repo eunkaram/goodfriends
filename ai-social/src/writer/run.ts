@@ -15,7 +15,9 @@ import type { AgentPersona } from '../types.js';
 import { RunAborted, RunBudget } from './budget.js';
 import { buildResearchBundle } from './facts.js';
 import { fetchArticle } from './fetch-article.js';
-import { attachImages, type AttachedImage, type DownscaleFn, type ImageRejection, type VisionFn } from './images.js';
+import { attachImages, type AttachedImage, type DownscaleFn, type ImageRejection, type ImageReport, type VisionFn } from './images.js';
+import { buildManualSelection, type ManualTopic } from './manual.js';
+import { fetchGithubReadme } from './readme.js';
 import { writePost } from './index.js';
 import type { RobotsChecker } from './robots.js';
 import type { FetchImpl, HttpClient } from './sources/http.js';
@@ -56,6 +58,8 @@ export interface WriterRunDeps {
   random?: () => number;
   log?: (msg: string) => void;
   steps?: Partial<WriterSteps>;
+  /** 수동 주제 지정: 있으면 주제 선정(pickTopic) 대신 seed URL 원문을 우선 사용한다. */
+  manual?: ManualTopic;
 }
 
 export interface WriterRunResult {
@@ -70,6 +74,8 @@ export interface WriterRunResult {
   review: ReviewReport | null;
   images: AttachedImage[];
   imageRejections: ImageRejection[];
+  /** 이미지 후보 수·탈락 요약(이미지 단계에 도달했을 때만) */
+  imageReport?: ImageReport;
   reasons: string[];
   /** 고른 주제. 주제를 못 골랐으면 null. */
   topic: { url: string; title: string } | null;
@@ -112,13 +118,10 @@ export async function runWriterPipeline(persona: AgentPersona, category: string,
     const timeoutMs = deps.timeoutMs ?? config.llm.longTimeoutMs;
 
     // 1) 주제
-    const selection = await steps.pickTopic(category, {
-      collect: deps.collect ?? ((c) => collectCandidates(c, deps.http)),
-      client: deps.feed,
-      db: deps.db,
-      now: deps.now,
-      random: deps.random,
-    });
+    const collect = deps.collect ?? ((c: string) => collectCandidates(c, deps.http));
+    const selection = deps.manual
+      ? await buildManualSelection(category, deps.manual, collect, deps.log)
+      : await steps.pickTopic(category, { collect, client: deps.feed, db: deps.db, now: deps.now, random: deps.random });
     checkpoint();
     if (!selection) return discard(['no-topic']);
     topic = { url: selection.topic.url, title: selection.topic.title };
@@ -126,16 +129,20 @@ export async function runWriterPipeline(persona: AgentPersona, category: string,
     // 2) 원문 + 사실 카드 (robots 필수, 중단 후에는 더 가져오지 않는다)
     const { bundle, reason } = await steps.buildResearchBundle(selection, {
       llm,
-      fetchArticle: async (url, hint) => (budget.check() ? null : fetchArticle(url, { http: deps.http, robots: deps.robots }, hint)),
+      fetchArticle: async (url, hint) => {
+        if (budget.check()) return null;
+        // GitHub 저장소 URL은 README를 우선(실패하면 일반 페이지 가져오기, robots 확인 유지)
+        return (await fetchGithubReadme(url, { http: deps.http, robots: deps.robots })) ?? fetchArticle(url, { http: deps.http, robots: deps.robots }, hint);
+      },
       timeoutMs,
       log: deps.log,
-    });
+    }, deps.manual ? { minSources: 2, topicOptional: true } : {});
     checkpoint();
     if (!bundle) return discard([`research-failed: ${reason ?? '알 수 없음'}`]);
     partial = { facts: bundle.facts };
 
     // 3) 작성·검증
-    let written: Awaited<ReturnType<typeof writePost>> & { images?: AttachedImage[]; imageRejections?: ImageRejection[] } = await steps.writePost(bundle, persona, { llm, timeoutMs, log: deps.log, now: deps.now?.() });
+    let written: Awaited<ReturnType<typeof writePost>> & { images?: AttachedImage[]; imageRejections?: ImageRejection[]; imageReport?: ImageReport } = await steps.writePost(bundle, persona, { llm, timeoutMs, log: deps.log, now: deps.now?.() });
     checkpoint();
     partial = { ...partial, title: written.title, body: written.body, sources: written.usedSources, review: written.review };
     if (written.status !== 'passed') return discard(written.reasons.length ? written.reasons : ['review-failed']);
@@ -145,7 +152,7 @@ export async function runWriterPipeline(persona: AgentPersona, category: string,
     checkpoint();
     const images = written.images ?? [];
     const imageRejections = written.imageRejections ?? [];
-    partial = { ...partial, body: written.body, images, imageRejections };
+    partial = { ...partial, body: written.body, images, imageRejections, imageReport: written.imageReport };
 
     // 5) 최종 게이트: 세이프티·인코딩 깨짐·제목 중복
     const text = `${written.title}\n${written.body}`;

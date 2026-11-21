@@ -13,6 +13,7 @@ import type { AgentPersona } from '../types.js';
 import { DraftStore, type DraftRecord } from './drafts.js';
 import { recordTopicUsage } from './history.js';
 import { createLocalVision } from './images.js';
+import type { ManualTopic } from './manual.js';
 import { Mutex, globalWriteMutex } from './mutex.js';
 import { RobotsChecker } from './robots.js';
 import { runWriterPipeline, type WriterRunDeps, type WriterRunResult } from './run.js';
@@ -25,6 +26,22 @@ export type PublishFn = (post: { title: string; body: string }) => Promise<{ ok:
 /** 게시 모드는 publish 콜백이 반드시 있어야 한다(타입으로 강제). */
 export type PublishMode = { dryRun: true } | { dryRun: false; publish: PublishFn };
 
+/**
+ * 게시 여부 규칙(수동 주제 지정 CLI·API 공통): config.dryRun이 true면 --publish/publish가 있어도 절대 게시하지 않는다.
+ * dryRun=false이고 publish 요청이 있을 때만 게시한다.
+ */
+export function shouldPublish(configDryRun: boolean, publishRequested: boolean | undefined): boolean {
+  return !configDryRun && publishRequested === true;
+}
+
+/** draft images JSON: 붙인 이미지(기존 형식 그대로) + 탈락 후보({kind:'rejected'}) + 요약({kind:'summary'}, 0장 원인 포함). */
+export function buildDraftImages(result: Pick<WriterRunResult, 'images' | 'imageRejections' | 'imageReport'>): unknown[] {
+  const out: unknown[] = [...result.images];
+  for (const r of result.imageRejections ?? []) out.push({ kind: 'rejected', url: r.url, reason: r.reason });
+  if (result.imageReport) out.push({ kind: 'summary', ...result.imageReport });
+  return out;
+}
+
 export interface WriterOutcome {
   draft: DraftRecord;
   result: WriterRunResult;
@@ -32,7 +49,7 @@ export interface WriterOutcome {
   published: { ok: boolean; id?: string; error?: string } | null;
 }
 
-export type ServiceDeps = Omit<WriterRunDeps, 'feed' | 'recentTexts'>;
+export type ServiceDeps = Omit<WriterRunDeps, 'feed' | 'recentTexts' | 'manual'>;
 
 export class WriterService {
   readonly drafts: DraftStore;
@@ -49,11 +66,11 @@ export class WriterService {
     persona: AgentPersona,
     category: string,
     mode: PublishMode,
-    ctx: { recentTexts?: string[]; feed?: FeedReader } = {}
+    ctx: { recentTexts?: string[]; feed?: FeedReader; /** 수동 주제 지정(주제 선정 대신 seed URL 사용) */ manual?: ManualTopic } = {}
   ): Promise<WriterOutcome> {
     const recentTexts = [...(ctx.recentTexts ?? []), ...this.drafts.recentPassedTitles(persona.id)];
     // 글쓰기는 프로세스 전체에서 동시에 1개. 데드라인은 락을 잡은 뒤부터 센다(대기 시간 제외).
-    const result = await this.mutex.run(() => runWriterPipeline(persona, category, { ...this.deps, feed: ctx.feed, recentTexts }));
+    const result = await this.mutex.run(() => runWriterPipeline(persona, category, { ...this.deps, feed: ctx.feed, recentTexts, manual: ctx.manual }));
 
     const draft = this.drafts.insert({
       personaId: persona.id,
@@ -64,7 +81,7 @@ export class WriterService {
       sources: result.sources,
       facts: result.facts,
       review: result.review,
-      images: result.images,
+      images: buildDraftImages(result),
       reasons: result.reasons,
     });
 

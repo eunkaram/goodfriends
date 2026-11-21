@@ -4,6 +4,8 @@
  */
 import type { ChatMessage, ChatOptions } from '../llm/llm-client.js';
 import type { FactCard, ResearchBundle } from './types.js';
+import { polishSentenceText, tidyText } from './quality.js';
+import { SOURCE_KIND_LABEL, detectSourceKind, type SourceKind } from './source-kind.js';
 
 export interface WriterLlm {
   chat(messages: ChatMessage[], jsonMode?: boolean, options?: ChatOptions): Promise<string>;
@@ -21,6 +23,10 @@ export interface CardRef {
   card: FactCard;
   /** 카드 url에 해당하는 원문 전체 텍스트(없으면 ''). 기계 대조에서 quote와 함께 증거로 쓴다. */
   sourceText: string;
+  /** 소스 id(github:..., rss:..., hf:... 등). 출처 종류 판별에 쓴다. */
+  sourceId?: string;
+  /** URL·소스 id로 판별한 출처 종류(릴리스 노트·README·모델 카드·논문 …) */
+  sourceKind?: SourceKind;
 }
 
 export function cardId(index: number): string {
@@ -28,11 +34,12 @@ export function cardId(index: number): string {
 }
 
 export function buildCardRefs(bundle: ResearchBundle): Map<string, CardRef> {
-  const byUrl = new Map(bundle.sources.map((s) => [s.url, s.text]));
+  const byUrl = new Map(bundle.sources.map((s) => [s.url, s]));
   const map = new Map<string, CardRef>();
   bundle.facts.forEach((card, i) => {
     const id = cardId(i);
-    map.set(id, { id, card, sourceText: byUrl.get(card.url) ?? '' });
+    const src = byUrl.get(card.url);
+    map.set(id, { id, card, sourceText: src?.text ?? '', sourceId: src?.sourceId, sourceKind: detectSourceKind(card.url, src?.sourceId ?? '') });
   });
   return map;
 }
@@ -70,7 +77,7 @@ export function renderCardsForPrompt(cards: CardRef[]): string {
       (c) =>
         `[${c.id}] 주장: ${c.card.claim}\n<원문>${c.card.quote}</원문>\n출처: ${c.card.sourceTitle}${
           c.card.publishedAt ? ` (${c.card.publishedAt.slice(0, 10)})` : ''
-        }`
+        }${c.sourceKind ? ` [출처 종류: ${SOURCE_KIND_LABEL[c.sourceKind]}]` : ''}`
     )
     .join('\n\n');
 }
@@ -124,7 +131,7 @@ export function parseSectionText(raw: string, allowed: Set<string>): DraftSenten
           const id = `F${Number(mm[1])}`;
           if (allowed.has(id) && !ids.includes(id)) ids.push(id);
         }
-        const text = chunk.replace(MARKER_RE, '').replace(URL_RE, '').replace(/\s+/g, ' ').trim().replaceAll(DOT_PLACEHOLDER, '.');
+        const text = tidyText(chunk.replace(MARKER_RE, '').replace(URL_RE, '').replace(/\s+/g, ' ').replaceAll(DOT_PLACEHOLDER, '.'));
         if (text) sentences.push({ text, cardIds: ids });
         else if (ids.length && sentences.length) {
           const prev = sentences[sentences.length - 1];
@@ -217,7 +224,7 @@ export function renderBody(
   for (const [secIdx, sec] of draft.sections.entries()) {
     if (sec.heading) blocks.push(sec.heading);
     for (const para of sec.paragraphs) {
-      blocks.push(para.map((s) => s.text).join(' '));
+      blocks.push(para.map((s) => polishSentenceText(s.text)).join(' '));
       for (const s of para) {
         for (const id of s.cardIds) {
           const url = cards.get(id)?.card.url;

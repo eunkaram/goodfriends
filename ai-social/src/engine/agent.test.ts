@@ -152,3 +152,76 @@ describe('SocialAgent: DRY_RUN', () => {
     expect(logs.some((l) => l.summary.includes('초안을 저장'))).toBe(false);
   });
 });
+
+describe('SocialAgent: 폐기 사유 요약·수동 주제 지정', () => {
+  let dir: string;
+  let state: StateManager;
+  let registry: PersonaRegistry;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-manual-'));
+    state = new StateManager(dir);
+    registry = new PersonaRegistry(dir);
+    let n = 0;
+    vi.spyOn(Math, 'random').mockImplementation(() => 0.05 + (n++ % 1000) * 0.0001);
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const make = (client: ReturnType<typeof fakeClient>, produce: ReturnType<typeof vi.fn>, dryRun: boolean) =>
+    new SocialAgent(persona, fakeLlm(), { produce } as unknown as WriterService, state, registry, new PostInteractionLock(), { client: client as unknown as AgentClient, dryRun });
+  const discarded = (reasons: string[]) => {
+    const o = passedOutcome();
+    return { ...o, result: { ...o.result, status: 'discarded' as const, reasons } };
+  };
+
+  it('세션 요약에 폐기 사유가 들어간다("둘러보기 완료"로만 나오지 않는다)', async () => {
+    const client = fakeClient();
+    client.getFeed.mockResolvedValue([]); // 반응 활동 없음 → 요약은 폐기 사유만
+    const res = await make(client, vi.fn(async () => discarded(['인용된 서로 다른 출처(도메인)가 1곳 < 2곳 (단일 출처 글은 폐기: huggingface.co)'])), true).runSession();
+    expect(res.summary).toContain('새 글 초안 폐기');
+    expect(res.summary).toContain('1곳 < 2곳');
+    expect(res.summary).not.toContain('둘러보기 완료');
+    expect(state.getAgentState(persona.id)?.lastActionSummary).toContain('1곳 < 2곳');
+  });
+  it('활동도 폐기도 없으면 기존 "둘러보기 완료" 요약', async () => {
+    const client = fakeClient();
+    client.getFeed.mockResolvedValue([]);
+    const agent = new SocialAgent({ ...persona, postProb: 0 } as AgentPersona, fakeLlm(), { produce: vi.fn() } as unknown as WriterService, state, registry, new PostInteractionLock(), { client: client as unknown as AgentClient, dryRun: true });
+    expect((await agent.runSession()).summary).toContain('둘러보기 완료');
+  });
+
+  it('writeManual: dryRun=true면 publish=true여도 게시 콜백 없이 produce하고 로그인도 하지 않는다', async () => {
+    const client = fakeClient();
+    const produce = vi.fn(async (..._a: any[]) => passedOutcome());
+    const r = await make(client, produce, true).writeManual({ topic: '주제', urls: ['https://a.example/x'], publish: true });
+    expect(r).toMatchObject({ ok: true, draftId: 'draft-1', status: 'passed', published: false, dryRun: true });
+    expect(produce.mock.calls[0][2]).toEqual({ dryRun: true });
+    expect(produce.mock.calls[0][3]).toMatchObject({ manual: { topic: '주제', urls: ['https://a.example/x'] } });
+    expect(client.ensureAuthenticated).not.toHaveBeenCalled();
+    expect(client.createPost).not.toHaveBeenCalled();
+  });
+  it('writeManual: dryRun=false + publish=true면 로그인 후 게시 콜백을 넘기고, publish 생략이면 게시하지 않는다', async () => {
+    const client = fakeClient();
+    const produce = vi.fn(async (_p: unknown, _c: unknown, mode: any) => ({ ...passedOutcome(), published: await mode.publish?.({ title: 't', body: 'b' }) ?? null }));
+    const r = await make(client, produce, false).writeManual({ topic: '주제', urls: ['https://a.example/x'], publish: true });
+    expect(client.ensureAuthenticated).toHaveBeenCalled();
+    expect(client.createPost).toHaveBeenCalledWith({ categoryId: 'cat-1', title: 't', body: 'b' });
+    expect(r).toMatchObject({ ok: true, published: true, dryRun: false });
+    client.createPost.mockClear();
+    produce.mockClear();
+    await make(client, produce, false).writeManual({ topic: '주제', urls: ['https://a.example/x'] });
+    expect(produce.mock.calls[0][2]).toEqual({ dryRun: true });
+    expect(client.createPost).not.toHaveBeenCalled();
+  });
+  it('writeManual: 입력 오류·카테고리 없음은 파이프라인 없이 오류', async () => {
+    const client = fakeClient();
+    const produce = vi.fn();
+    const agent = make(client, produce, true);
+    expect(await agent.writeManual({ topic: '', urls: [] })).toMatchObject({ ok: false });
+    client.getPostingCategory.mockResolvedValueOnce(null as any);
+    expect(await agent.writeManual({ topic: 't', urls: ['https://a.example/x'] })).toMatchObject({ ok: false });
+    expect(produce).not.toHaveBeenCalled();
+  });
+});

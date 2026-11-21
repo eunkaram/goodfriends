@@ -433,3 +433,43 @@ describe('validateImage 시작 URL 호스트 검사', () => {
     expect(m.calls).toHaveLength(0);
   });
 });
+
+describe('attachImages — 이미지 0장 원인 요약 (ai-social-blog-quality)', () => {
+  const draft: Draft = { title: 'T', sections: [{ factIds: ['F1', 'F3'], paragraphs: [[{ text: 'Ollama v0.12.3이 나왔다.', cardIds: ['F1', 'F3'] }]] }] };
+  const passed = (bundle: ResearchBundle): WriteResult => {
+    const { body, usedUrls } = renderBody(draft, buildCardRefs(bundle));
+    return { status: 'passed', title: 'T', body, usedSources: usedUrls.map((url) => ({ url, title: '' })), review: { invalidCards: [], sentences: [], fixes: [], rounds: 1 }, reasons: [], outline: null, draft };
+  };
+  const yes: VisionFn = async () => '{"relevant": true, "caption": "c", "reason": "r"}';
+
+  it('원문에 이미지가 없으면 후보 0개와 출처별 이미지 보유 수를 사유로 남긴다', async () => {
+    const logs: string[] = [];
+    const bundle = makeBundle();
+    const r = await attachImages(passed(bundle), bundle, { vision: yes, downscale: PASS, log: (m) => logs.push(m) });
+    expect(r.images).toEqual([]);
+    expect(r.imageReport).toMatchObject({ candidates: 0, attached: 0, rejected: 0, sourcesWithImages: 0, sourcesTotal: 2 });
+    expect(r.imageReport!.note).toContain('이미지 후보 0개');
+    expect(r.imageReport!.note).toContain('출처 2건 중 0건');
+    expect(logs.join('\n')).toContain('[images] 0장');
+  });
+  it('후보가 전부 탈락하면 후보 수·탈락 건수·사유 종류를 남기고 로그에 탈락 URL도 출력', async () => {
+    const logs: string[] = [];
+    const bundle = makeBundle();
+    bundle.sources[0].images = ['https://a.example/img/one.png'];
+    const fetch = mockFetch({ 'https://a.example/img/one.png': () => new Response('x', { status: 404 }) });
+    const r = await attachImages(passed(bundle), bundle, { vision: yes, downscale: PASS, fetchImpl: fetch.impl as any, log: (m) => logs.push(m) });
+    expect(r.imageReport).toMatchObject({ candidates: 1, attached: 0, rejected: 1, sourcesWithImages: 1 });
+    expect(r.imageReport!.note).toContain('후보 1개 모두 탈락');
+    expect(logs.join('\n')).toContain('탈락 https://a.example/img/one.png');
+  });
+  it('vision이 없으면 그 사실을 사유로 남기고, 붙였으면 note는 빈 문자열', async () => {
+    const bundle = makeBundle();
+    const none = await attachImages(passed(bundle), bundle, {});
+    expect(none.imageReport!.note).toContain('vision');
+    bundle.sources[0].images = ['https://a.example/img/one.png'];
+    const fetch = mockFetch({ 'https://a.example/img/one.png': ok(png(800, 450)) });
+    const okRes = await attachImages(passed(bundle), bundle, { vision: yes, downscale: PASS, fetchImpl: fetch.impl as any });
+    expect(okRes.imageReport).toMatchObject({ candidates: 1, attached: 1, note: '' });
+  });
+});
+

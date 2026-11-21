@@ -533,7 +533,20 @@ export interface ImageDeps extends ImageFetchDeps {
   log?: (msg: string) => void;
 }
 
-export type WriteResultWithImages = WriteResult & { images: AttachedImage[]; imageRejections: ImageRejection[] };
+/** 이미지 0장 원인 추적용 요약: 후보 수·탈락 수·사유. draft images JSON과 로그·CLI 요약에 쓴다. */
+export interface ImageReport {
+  /** 검증 대상이 된 서로 다른 후보 이미지 수(섹션 출처 기준) */
+  candidates: number;
+  attached: number;
+  rejected: number;
+  /** 원문에 이미지(본문·og)가 하나라도 있는 출처 수 / 전체 출처 수 */
+  sourcesWithImages: number;
+  sourcesTotal: number;
+  /** 한 장도 못 붙인 이유 한 줄(붙였으면 빈 문자열) */
+  note: string;
+}
+
+export type WriteResultWithImages = WriteResult & { images: AttachedImage[]; imageRejections: ImageRejection[]; imageReport?: ImageReport };
 
 function sectionSourceUrls(sec: Draft['sections'][number], cardUrl: (id: string) => string | undefined, allowed: Set<string>): string[] {
   const counts = new Map<string, number>();
@@ -573,10 +586,20 @@ function creditFor(bundle: ResearchBundle, sourceUrl: string): string {
 export async function attachImages(result: WriteResult, bundle: ResearchBundle, deps: ImageDeps = {}): Promise<WriteResultWithImages> {
   const opts = { ...DEFAULT_IMAGE_OPTIONS, ...deps.options };
   const none: WriteResultWithImages = { ...result, images: [], imageRejections: [] };
-  if (result.status !== 'passed' || !result.draft || !deps.vision || opts.maxPerPost <= 0) return none;
+  const sourcesTotal = bundle.sources.length;
+  const sourcesWithImages = bundle.sources.filter((src) => src.images.length > 0 || !!src.ogImage).length;
+  const report = (candidates: number, attached: number, rejected: number, note: string): ImageReport => ({ candidates, attached, rejected, sourcesWithImages, sourcesTotal, note });
+  if (result.status !== 'passed' || !result.draft) return none;
+  if (!deps.vision) return { ...none, imageReport: report(0, 0, 0, 'vision 모델이 설정되지 않아 이미지를 검증할 수 없음') };
+  if (opts.maxPerPost <= 0) return { ...none, imageReport: report(0, 0, 0, '이미지 첨부가 꺼져 있음(maxPerPost=0)') };
 
   const rejections: ImageRejection[] = [];
   const attached: AttachedImage[] = [];
+  const seenCandidates = new Set<string>();
+  const noteWhenNone = () =>
+    seenCandidates.size === 0
+      ? `이미지 후보 0개: 출처 ${sourcesTotal}건 중 ${sourcesWithImages}건에만 이미지가 있고, 섹션 출처에서 쓸 만한 후보(크기·형식·로고 제외 후)가 없었음`
+      : `후보 ${seenCandidates.size}개 모두 탈락(${rejections.length}건): ${[...new Set(rejections.map((r) => r.reason.split(':')[0]))].slice(0, 4).join(' / ') || '사유 없음'}`;
   try {
     const draft = result.draft;
     const cards = buildCardRefs(bundle);
@@ -591,6 +614,7 @@ export async function attachImages(result: WriteResult, bundle: ResearchBundle, 
       const urls = sectionSourceUrls(sec, cardUrl, allowed);
       const candidates = collectCandidates(bundle, urls, opts).slice(0, opts.maxCandidatesPerSection);
       for (const cand of candidates) {
+        seenCandidates.add(cand.url);
         let check = checked.get(cand.url);
         if (!check) {
           check = await validateImage(cand.url, { fetchImpl: deps.fetchImpl, options: opts });
@@ -619,11 +643,17 @@ export async function attachImages(result: WriteResult, bundle: ResearchBundle, 
     }
   } catch (err) {
     deps.log?.(`[images] 실패, 이미지 없이 진행: ${(err as Error)?.message ?? err}`);
-    return { ...none, imageRejections: rejections };
+    return { ...none, imageRejections: rejections, imageReport: report(seenCandidates.size, 0, rejections.length, `이미지 처리 중 오류: ${(err as Error)?.message ?? err}`) };
   }
-  if (attached.length === 0) return { ...none, imageRejections: rejections };
+  if (attached.length === 0) {
+    const note = noteWhenNone();
+    deps.log?.(`[images] 0장: ${note}`);
+    for (const r of rejections.slice(0, 10)) deps.log?.(`[images]   탈락 ${r.url}: ${r.reason}`);
+    return { ...none, imageRejections: rejections, imageReport: report(seenCandidates.size, 0, rejections.length, note) };
+  }
 
   const images = new Map<number, BodyImage>(attached.map((a) => [a.sectionIndex, { url: a.url, credit: a.credit }]));
   const { body } = renderBody(result.draft, buildCardRefs(bundle), images);
-  return { ...result, body, images: attached, imageRejections: rejections };
+  deps.log?.(`[images] ${attached.length}장 첨부(후보 ${seenCandidates.size}개, 탈락 ${rejections.length}건)`);
+  return { ...result, body, images: attached, imageRejections: rejections, imageReport: report(seenCandidates.size, attached.length, rejections.length, '') };
 }
