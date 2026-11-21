@@ -24,6 +24,8 @@ export interface ArticleContent {
   /** 본문 안 이미지(절대경로). og:image는 별도 필드에도 있고 여기엔 포함하지 않는다. */
   images: string[];
   ogImage: string | null;
+  /** 원문 마크다운의 인라인 코드 스팬·코드 블록 줄(README 등). 플레인 텍스트로 바뀌며 사라지는 "명령 경계"를 보존한다. */
+  commands?: string[];
 }
 
 /** 원문에서 뽑은 사실 카드. quote는 원문 텍스트에 실제로 들어 있는 문장(검증 완료). */
@@ -46,6 +48,7 @@ export interface ResearchSource {
   siteName: string | null;
   publishedAt: string | null;
   sourceId: string;
+  commands?: string[];
 }
 
 export interface ResearchBundle {

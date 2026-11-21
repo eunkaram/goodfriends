@@ -3,6 +3,7 @@ import type { ChatMessage, ChatOptions } from '../llm/llm-client.js';
 import type { ArticleContent, Candidate, FactCard, ResearchBundle, ResearchSource } from './types.js';
 import type { FetchArticleHint } from './fetch-article.js';
 import type { TopicSelection } from './topic.js';
+import { quotesEquivalent } from './quality.js';
 
 /** LlmClient 호환(테스트에서 모킹). */
 export interface FactLlm {
@@ -110,6 +111,17 @@ export function validateCards(
   for (const c of cards) {
     const quote = normalizeWs(c.quote);
     if (quote.length < MIN_QUOTE_CHARS || seen.has(quote) || !haystack.includes(quote)) continue;
+    // 같은 원문 문장을 근거로 한 중복 카드(quote가 거의 같거나 한쪽이 다른 쪽에 통째로 들어 있음)는 하나로 합친다.
+    // 더 긴 quote(정보가 많은 쪽)를 남기고, 포함 관계가 아니면 먼저 나온 카드를 남긴다.
+    const dupIdx = out.findIndex((o) => quotesEquivalent(o.quote, quote));
+    if (dupIdx >= 0) {
+      if (quote.length > out[dupIdx].quote.length) {
+        seen.delete(out[dupIdx].quote);
+        seen.add(quote);
+        out[dupIdx] = { claim: c.claim, quote, url: meta.url, sourceTitle: meta.sourceTitle, publishedAt: meta.publishedAt };
+      }
+      continue;
+    }
     seen.add(quote);
     out.push({ claim: c.claim, quote, url: meta.url, sourceTitle: meta.sourceTitle, publishedAt: meta.publishedAt });
   }
@@ -210,6 +222,7 @@ export async function buildResearchBundle(selection: TopicSelection, deps: Facts
       siteName: article.siteName,
       publishedAt: article.publishedAt ?? cand.publishedAt,
       sourceId: cand.sourceId,
+      ...(article.commands?.length ? { commands: article.commands } : {}),
     });
     facts.push(...cards);
   }

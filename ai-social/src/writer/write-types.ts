@@ -27,6 +27,8 @@ export interface CardRef {
   sourceId?: string;
   /** URL·소스 id로 판별한 출처 종류(릴리스 노트·README·모델 카드·논문 …) */
   sourceKind?: SourceKind;
+  /** 출처 원문(마크다운)의 인라인 코드 스팬·코드 블록 줄에서 뽑은 명령 후보. 명령 줄은 이 후보 또는 원문 한 줄 전체와 같아야 한다. */
+  sourceCommands?: string[];
 }
 
 export function cardId(index: number): string {
@@ -39,7 +41,7 @@ export function buildCardRefs(bundle: ResearchBundle): Map<string, CardRef> {
   bundle.facts.forEach((card, i) => {
     const id = cardId(i);
     const src = byUrl.get(card.url);
-    map.set(id, { id, card, sourceText: src?.text ?? '', sourceId: src?.sourceId, sourceKind: detectSourceKind(card.url, src?.sourceId ?? '') });
+    map.set(id, { id, card, sourceText: src?.text ?? '', sourceId: src?.sourceId, sourceKind: detectSourceKind(card.url, src?.sourceId ?? ''), sourceCommands: src?.commands });
   });
   return map;
 }
@@ -97,6 +99,13 @@ export interface DraftSentence {
   orphaned?: boolean;
   /** 내부 표식: 섹션 첫 문장이 지워져 이 문장이 새 첫 문장이 됨(지시어 여부와 무관하게 이음 대상). */
   orphanFirst?: boolean;
+  /** 내부 표식: 수정·이음이 원래 문장에 없던 조건·인과 연결어를 새로 붙인 문장(리뷰어에 원래 문장과 대비해 넘긴다). 평가 뒤 verify가 지운다. */
+  connective?: {
+    original: string;
+    added: string[];
+    /** 되돌릴 수 있는 원래 문장(수정·이음 전, 위반으로 판정되지 않았고 지시어로 시작하지 않는 것). 없으면 그 문장만 삭제한다. */
+    restore?: { text: string; cardIds: string[] };
+  };
 }
 
 export interface DraftSection {

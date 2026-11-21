@@ -16,6 +16,7 @@
 | ai-social-cleanup | 미사용 Reafy 코드 삭제 (Bryan 요청·승인 2026-11-20) | 완료(82dbb26) | qa | .agents/qa/ai-social-cleanup-1.md |
 | ai-social-blog-quality | 블로그형 전문 글 프롬프트 + 마무리 품질 수정 + 주제 지정 실행 (Bryan 요청 2026-11-20) | 완료(5e03480) | qa | .agents/qa/ai-social-blog-quality-1.md |
 | ai-social-human-voice | 사람 블로그 문체 조사 기반 페르소나별 문체 프로필 + 전체 초안 작성 + 가지치기 뒤 이음 + AI 티 표현 검사 + createPost 타임아웃 (Bryan 요청 2026-11-21) | 완료(2회차) | qa | .agents/qa/ai-social-human-voice-2.md |
+| ai-social-voice-fixes | 문맥 이음이 조건을 덧붙이는 문제, 같은 사실 반복, 빈 명령 안내 수정 (Bryan 승인 2026-11-21) | 완료(2회차) | qa | .agents/qa/ai-social-voice-fixes-2.md |
 
 ## 작업 상세
 

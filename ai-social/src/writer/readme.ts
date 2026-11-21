@@ -39,10 +39,38 @@ export function parseGithubRepoUrl(url: string): GithubRepoRef | null {
   return { owner, repo };
 }
 
+/**
+ * 마크다운에서 "명령 후보"를 뽑는다: 코드 블록(``` / ~~~) 안의 각 줄과, 코드 블록 밖 인라인 코드 스팬(`…`) 중 공백이 있는 것(여러 토큰).
+ * 플레인 텍스트 변환은 백틱·목록 기호를 지워 "- **Windows**, in PowerShell: `irm … | iex`" 같은 줄에서 명령 경계가 사라지므로 따로 보존한다.
+ * 줄머리 `$ `·`> ` 프롬프트 표지는 걷고 공백은 한 칸으로 정규화한다. 중복 제거.
+ */
+export function extractCommandCandidates(md: string): string[] {
+  const out: string[] = [];
+  const add = (x: string) => {
+    const c = x.normalize('NFC').replace(/\s+/g, ' ').trim().replace(/^[$>]\s+/, '');
+    if (c && !out.includes(c)) out.push(c);
+  };
+  let inFence = false;
+  for (const raw of md.replace(/\r/g, '').split('\n')) {
+    if (/^\s*(```|~~~)/.test(raw)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) {
+      add(raw);
+      continue;
+    }
+    for (const m of raw.matchAll(/(`{1,2})([^`\n]+?)\1/g)) {
+      if (/\s/.test(m[2].trim())) add(m[2]);
+    }
+  }
+  return out;
+}
+
 const BADGE_RE = /shields\.io|badge|travis-ci|circleci|codecov|coveralls|github\.com\/[^/]+\/[^/]+\/(?:actions|workflows)|img\.shields|star-history|contrib\.rocks|visitor/i;
 
 /** README 마크다운 → 플레인 텍스트 + 본문 이미지(절대 URL, 배지 제외). */
-export function readmeToPlainText(md: string, rawBase: string): { text: string; title: string; images: string[] } {
+export function readmeToPlainText(md: string, rawBase: string): { text: string; title: string; images: string[]; commands: string[] } {
   const images: string[] = [];
   const addImage = (src: string) => {
     try {
@@ -91,7 +119,7 @@ export function readmeToPlainText(md: string, rawBase: string): { text: string; 
     lines.push(line.replace(/[ \t]+/g, ' ').trim());
   }
   const text = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
-  return { text, title, images };
+  return { text, title, images, commands: extractCommandCandidates(md) };
 }
 
 async function getMarkdown(http: HttpClient, url: string, headers: Record<string, string>): Promise<string | null> {
@@ -120,7 +148,7 @@ export async function fetchGithubReadme(url: string, deps: { http: HttpClient; r
     md = await getMarkdown(deps.http, rawUrl, { Accept: 'text/plain' });
   }
   if (!md || md.trim().startsWith('<!DOCTYPE')) return null;
-  const { text, title, images } = readmeToPlainText(md, `https://raw.githubusercontent.com/${owner}/${repo}/HEAD/`);
+  const { text, title, images, commands } = readmeToPlainText(md, `https://raw.githubusercontent.com/${owner}/${repo}/HEAD/`);
   if (text.length < MIN_ARTICLE_CHARS) return null;
   return {
     url: `https://github.com/${owner}/${repo}`,
@@ -130,5 +158,6 @@ export async function fetchGithubReadme(url: string, deps: { http: HttpClient; r
     siteName: 'GitHub',
     images: images.slice(0, 12),
     ogImage: null,
+    commands,
   };
 }

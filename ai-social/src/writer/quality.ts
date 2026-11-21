@@ -104,12 +104,20 @@ export function claimsDiffer(a: string, b: string): boolean {
   const na = numberTokens(a);
   const nb = numberTokens(b);
   if (na.length !== nb.length || na.some((v, i) => v !== nb[i])) return true;
+  if (possibilityOpposed(a, b)) return true;
   return hasNegation(a) !== hasNegation(b);
 }
 
 /** 조건절의 부정("~할 수 없는 경우")은 주장의 부정이 아니라 조건이라 제외하고 부정 표지를 찾는다. */
 function hasNegation(s: string): boolean {
-  return NEGATION_RE.test(s.replace(/(?:수\s?없|하지\s?않|하지\s?못하|못하|않)[는을]?\s?(?:경우|때|상황|환경)/g, ''));
+  return NEGATION_RE.test(s.replace(/(?:(?:수\s?없|하지\s?않|하지\s?못하|못하|않)[는을]?|불가능[한할]?)\s?(?:경우|때|상황|환경)/g, ''));
+}
+
+/** "가능한 경우"와 "불가능한 경우"처럼 가능↔불가능이 맞서면 다른 주장(양쪽 다 불가능이거나 둘 다 아닐 때만 같은 조건). */
+function possibilityOpposed(a: string, b: string): boolean {
+  const imp = (x: string) => /불가능/.test(x);
+  const pos = (x: string) => /(?<!불)가능/.test(x);
+  return (imp(a) && pos(b) && !imp(b)) || (imp(b) && pos(a) && !imp(a));
 }
 
 function normForSim(s: string): string {
@@ -141,6 +149,44 @@ export function sentenceSimilarity(a: string, b: string): number {
   return total === 0 ? 0 : (2 * inter) / total;
 }
 
+/** 두 카드 quote가 같은 원문 문장에서 나온 것으로 볼 유사도(바이그램 Dice). */
+export const QUOTE_EQUIVALENT_SIMILARITY = 0.85;
+
+/** 두 quote가 같거나 거의 같은 원문 문장인가(정규화 후 동일 / 한쪽이 다른 쪽에 통째로 들어 있음 / 유사도 0.85 이상). */
+export function quotesEquivalent(a: string, b: string): boolean {
+  const na = normForSim(a);
+  const nb = normForSim(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const [short, long] = na.length <= nb.length ? [na, nb] : [nb, na];
+  if (short.length < 20) return false; // 짧은 quote는 정규화 후 같을 때만("문장 1"·"문장 10" 같은 오탐 방지)
+  if (long.includes(short)) return true;
+  const nums = (x: string) => numberTokens(x).join(',');
+  if (nums(a) !== nums(b)) return false; // 숫자만 다른 문장은 다른 사실
+  return sentenceSimilarity(a, b) >= QUOTE_EQUIVALENT_SIMILARITY;
+}
+
+/**
+ * 사실 묶음: quote가 같거나 거의 같은 카드(같은 원문 문장에서 나온 중복 카드)를 한 묶음으로 본다.
+ * 반환 함수는 카드 id → 묶음 대표 id(묶음이 아니면 자기 자신).
+ */
+export function buildFactBundles(quotes: Map<string, string>): (id: string) => string {
+  const ids = [...quotes.keys()];
+  const parent = new Map<string, string>(ids.map((id) => [id, id]));
+  const find = (x: string): string => {
+    let r = x;
+    while (parent.get(r) !== r) r = parent.get(r)!;
+    parent.set(x, r);
+    return r;
+  };
+  for (let i = 0; i < ids.length; i++) {
+    for (let j = i + 1; j < ids.length; j++) {
+      if (quotesEquivalent(quotes.get(ids[i])!, quotes.get(ids[j])!)) parent.set(find(ids[j]), find(ids[i]));
+    }
+  }
+  return (id: string) => (parent.has(id) ? find(id) : id);
+}
+
 /** 최종 본문 근접 중복 임계값. 같은 사실을 어순·어미만 바꾼 문장이 0.7~0.85 구간에 몰린다(다른 사실의 같은 문형은 0.35 안팎). */
 export const NEAR_DUPLICATE_THRESHOLD = 0.7;
 /** 수정(revision) 문장을 삽입할 때 쓰는 더 엄격한 임계값 — 고친 문장이 이미 있는 문장을 되풀이하지 않게. */
@@ -162,16 +208,27 @@ export interface PolishReport {
   /** 근접 중복으로 제거된 문장 */
   removedDuplicates: { removed: string; keptSimilarTo: string }[];
   /** 같은 섹션·같은 카드의 의미 중복을 하나로 합친 기록(합쳐져 사라진 문장) */
-  mergedDuplicates: { removed: string; keptSimilarTo: string }[];
+  mergedDuplicates: { removed: string; keptSimilarTo: string; scope?: 'article' }[];
   /** 공백·구두점·마침표가 보정된 문장 수 */
   tidied: number;
+  /** 명령을 예고했지만 다음 줄에 `$ 명령`이 없어 지운 문장 */
+  removedAnnouncements?: string[];
+  /** 짧게 끊긴 문단을 합쳐 줄어든 문단 수(문장 변경 없음) */
+  mergedParagraphs?: number;
+}
+
+export interface PolishOptions {
+  /** 카드 id → 사실 묶음 대표 id. 있으면 같은 원문 문장에서 나온 카드끼리도 중복 판정에서 같은 근거로 본다 */
+  bundleOf?: (id: string) => string;
+  /** true면 같은 섹션의 짧은 문단(각 2문장 이하) 3개 이상 연속을 합친다(검증을 다 마친 최종 단계에서만) */
+  mergeShortParagraphs?: boolean;
 }
 
 /**
  * 최종 다듬기(원본 불변): 문장 텍스트 공백·구두점 정리 + 종결 부호 보정 → 근접 중복 문장 제거(앞선 것을 남기고
  * 제거된 문장의 근거 카드는 남긴 문장에 합친다) → 빈 문단·섹션 정리.
  */
-export function polishDraft(input: Draft): { draft: Draft; report: PolishReport } {
+export function polishDraft(input: Draft, opts: PolishOptions = {}): { draft: Draft; report: PolishReport } {
   const draft: Draft = JSON.parse(JSON.stringify(input));
   const report: PolishReport = { removedDuplicates: [], mergedDuplicates: [], tidied: 0 };
   const kept: DraftSentence[] = [];
@@ -215,11 +272,135 @@ export function polishDraft(input: Draft): { draft: Draft; report: PolishReport 
       return out;
     });
   }
-  for (const sec of draft.sections) report.mergedDuplicates.push(...mergeSemanticDuplicates(sec));
+  for (const sec of draft.sections) report.mergedDuplicates.push(...mergeSemanticDuplicates(sec, { bundleOf: opts.bundleOf }));
+  // 글 전체: 같은 사실 묶음을 근거로 한 같은 내용 문장이 다른 섹션·문단에 또 나오면 뒤 것을 지운다
+  const sectionOf = new Map<DraftSentence, number>();
+  draft.sections.forEach((sec, i) => sec.paragraphs.forEach((para) => para.forEach((x) => sectionOf.set(x, i))));
+  report.mergedDuplicates.push(...mergeSemanticDuplicates({ paragraphs: draft.sections.flatMap((sec) => sec.paragraphs) }, { bundleOf: opts.bundleOf, sectionOf }));
+  const announcements = removeDanglingAnnouncements(draft);
+  if (announcements.length > 0) report.removedAnnouncements = announcements;
   draft.sections = draft.sections
     .map((sec) => ({ ...sec, paragraphs: sec.paragraphs.filter((p) => p.length > 0) }))
     .filter((sec) => sec.paragraphs.length > 0);
+  if (opts.mergeShortParagraphs) {
+    let merged = 0;
+    for (const sec of draft.sections) {
+      const r = mergeShortParagraphs(sec.paragraphs);
+      merged += sec.paragraphs.length - r.length;
+      sec.paragraphs = r;
+    }
+    if (merged > 0) report.mergedParagraphs = merged;
+  }
   return { draft, report };
+}
+
+// ── 짧게 끊긴 문단 합치기 ───────────────────────────────────────────
+
+/** 이 문장 수 이하인 문단을 "짧은 문단"으로 본다. */
+export const SHORT_PARAGRAPH_MAX = 2;
+/** 짧은 문단이 이만큼 이상 연속될 때만 합친다. */
+export const SHORT_RUN_MIN = 3;
+const MERGED_PARAGRAPH_MAX = 4;
+
+/**
+ * 같은 섹션에서 짧은 문단(각 2문장 이하, 명령 줄 문단 제외)이 3개 이상 이어지면 문장은 그대로 두고 문단만 묶어 2~4문장 문단으로 만든다.
+ * 문단 경계는 지키며(원래 문단을 쪼개지 않음) 4문장 상한을 넘기지 않는다. 새 배열을 돌려준다.
+ */
+export function mergeShortParagraphs(paragraphs: DraftSentence[][]): DraftSentence[][] {
+  const isShort = (p: DraftSentence[]) => p.length <= SHORT_PARAGRAPH_MAX && !p.some((x) => x.code);
+  const out: DraftSentence[][] = [];
+  let i = 0;
+  while (i < paragraphs.length) {
+    if (!isShort(paragraphs[i])) {
+      out.push(paragraphs[i++]);
+      continue;
+    }
+    let j = i;
+    while (j < paragraphs.length && isShort(paragraphs[j])) j++;
+    const run = paragraphs.slice(i, j);
+    i = j;
+    if (run.length < SHORT_RUN_MIN) {
+      out.push(...run);
+      continue;
+    }
+    const groups: DraftSentence[][] = [];
+    let cur: DraftSentence[] = [];
+    for (const para of run) {
+      if (cur.length > 0 && cur.length + para.length > MERGED_PARAGRAPH_MAX) {
+        groups.push(cur);
+        cur = [];
+      }
+      cur = cur.concat(para);
+      if (cur.length >= 3) {
+        groups.push(cur);
+        cur = [];
+      }
+    }
+    if (cur.length > 0) {
+      const last = groups.at(-1);
+      if (last && last.length + cur.length <= MERGED_PARAGRAPH_MAX) groups[groups.length - 1] = last.concat(cur);
+      else groups.push(cur);
+    }
+    out.push(...groups);
+  }
+  return out;
+}
+
+// ── 명령 예고 문장(다음 줄에 명령이 없으면 삭제) ────────────────────
+
+const SHELL_NAMES = 'Windows|윈도우|PowerShell|파워셸|터미널|셸|쉘|명령\\s?프롬프트|CMD|bash|zsh';
+const COMMAND_ANNOUNCE_RES = [
+  /(?:다음|아래|이하)\s?(?:과\s?같은\s?)?(?:설치\s?|실행\s?)?(?:명령(?:어)?|커맨드|스크립트)/,
+  /(?:명령(?:어)?|커맨드|스크립트)[은는을를]?\s?(?:다음|아래|이렇|이래|이와)/,
+  new RegExp(`(?:${SHELL_NAMES})[^.!?]{0,24}(?:에서는?|에서도)\\s?[^.!?]{0,24}?(?:사용합니다|사용하세요|사용해요|사용하면 됩니다|사용해야 합니다|이용합니다|실행합니다|실행하세요|입력합니다|입력하세요)\\.?$`, 'i'),
+];
+
+/** 명령을 예고하는 문장인가("Windows 환경에서는 PowerShell을 사용합니다", "설치 명령은 다음과 같습니다", "아래 명령으로 설치합니다"). */
+export function isCommandAnnouncement(text: string): boolean {
+  return COMMAND_ANNOUNCE_RES.some((re) => re.test(text.trim()));
+}
+
+/**
+ * 명령을 예고했는데 같은 섹션의 바로 다음 문장이 `$ 명령` 줄이 아니면 그 예고 문장을 지운다(제자리 수정). 지운 문장 목록.
+ */
+export function removeDanglingAnnouncements(draft: Draft): string[] {
+  const removed: string[] = [];
+  for (const sec of draft.sections) {
+    const flat = sec.paragraphs.flat();
+    const dead = new Set<DraftSentence>();
+    flat.forEach((s, i) => {
+      if (s.code || !isCommandAnnouncement(s.text)) return;
+      if (flat[i + 1]?.code) return;
+      dead.add(s);
+      removed.push(s.text);
+    });
+    if (dead.size > 0) sec.paragraphs = sec.paragraphs.map((para) => para.filter((x) => !dead.has(x))).filter((para) => para.length > 0);
+  }
+  return removed;
+}
+
+// ── 새로 붙은 조건·인과 연결어 ──────────────────────────────────────
+
+interface ConnectiveDef {
+  name: string;
+  re: RegExp;
+  /** 문장에서 걷어낼 수 있는 접속 부사(true)인가, 문장 구조에 얽힌 표현(false → 걷어내지 못하고 문장 삭제) */
+  strippable: boolean;
+}
+
+const CONNECTIVES: ConnectiveDef[] = [
+  { name: '이 경우', re: /이(?:런)?\s?경우/, strippable: true },
+  { name: '이때', re: /이때/, strippable: true },
+  { name: '그 결과', re: /그\s?결과/, strippable: true },
+  { name: '따라서', re: /따라서/, strippable: true },
+  { name: '그래서', re: /그래서/, strippable: true },
+  { name: '덕분에', re: /덕분에/, strippable: false },
+  { name: '때문에', re: /때문에/, strippable: false },
+];
+
+/** after에는 있고 before에는 없는 조건·인과 연결어 이름들(수정·이음이 새로 덧붙인 연결어). */
+export function addedConnectives(before: string, after: string): string[] {
+  return CONNECTIVES.filter((c) => c.re.test(after) && !c.re.test(before)).map((c) => c.name);
 }
 
 // ── 의미 중복(같은 카드·같은 섹션) ──────────────────────────────────
@@ -280,9 +461,12 @@ export function commonStems(sentences: string[]): Set<string> {
 }
 
 /** 의미 중복 여부: 근거 카드가 겹치고(둘 다 마커 있음), 내용이 겹치며, 숫자·부정이 같을 때만. common = 섹션의 흔한 어간(공유로 세지 않음). */
-export function isSemanticDuplicate(a: DraftSentence, b: DraftSentence, common: Set<string> = new Set()): boolean {
+export function isSemanticDuplicate(a: DraftSentence, b: DraftSentence, common: Set<string> = new Set(), bundleOf?: (id: string) => string): boolean {
   if (a.code || b.code) return false;
-  if (a.cardIds.length === 0 || b.cardIds.length === 0 || !a.cardIds.some((id) => b.cardIds.includes(id))) return false;
+  if (a.cardIds.length === 0 || b.cardIds.length === 0) return false;
+  // 같은 카드이거나 같은 "사실 묶음"(같은 원문 문장에서 나온 카드)을 근거로 해야 한다
+  const shares = a.cardIds.some((x) => b.cardIds.some((y) => x === y || (bundleOf !== undefined && bundleOf(x) === bundleOf(y))));
+  if (!shares) return false;
   if (claimsDiffer(a.text, b.text)) return false;
   const ca = coreText(a.text);
   const cb = coreText(b.text);
@@ -294,12 +478,32 @@ export function isSemanticDuplicate(a: DraftSentence, b: DraftSentence, common: 
   return shared >= SEMANTIC_STEM_SHARED && shared / Math.min(sa.length, sb.size) >= SEMANTIC_STEM_RATIO;
 }
 
+/** b에 a에는 없는 사실(숫자·영문 이름/용어·길게 덧붙은 절)이 있는가. */
+function hasExtraFacts(a: string, b: string): boolean {
+  const na = new Set(numberTokens(a));
+  if (numberTokens(b).some((n) => !na.has(n))) return true;
+  const words = (x: string) => new Set((x.normalize('NFKC').match(/[A-Za-z][A-Za-z0-9_.-]{2,}/g) ?? []).map((w) => w.toLowerCase()));
+  const wa = words(a);
+  if ([...words(b)].some((w) => !wa.has(w))) return true;
+  return normForSim(b).length > normForSim(a).length * 1.3;
+}
+
 /**
  * 한 섹션 안의 의미 중복 문장을 하나로 합친다(제자리 수정): 더 긴(정보가 많은) 문장을 앞선 위치에 남기고
  * 근거 카드를 합치며 다른 문장은 지운다. 새 문장을 만들지 않는다. 합친 기록을 돌려준다.
  */
-export function mergeSemanticDuplicates(sec: { paragraphs: DraftSentence[][] }): { removed: string; keptSimilarTo: string }[] {
-  const log: { removed: string; keptSimilarTo: string }[] = [];
+export function mergeSemanticDuplicates(
+  sec: { paragraphs: DraftSentence[][] },
+  opts: {
+    bundleOf?: (id: string) => string;
+    /**
+     * 글 전체 병합용: 문장 → 섹션 번호. 같은 섹션 쌍은 건너뛰고(섹션별 병합이 처리), 섹션이 다른 쌍은 앞 문장 자리를 유지하고 뒤 문장만 지운다.
+     * 단 뒤 문장에만 있는 사실(새 숫자·영문 고유명사·길게 덧붙은 절)이 있으면 둘 다 유지한다. 지운 문장의 카드는 남은 문장이 승계한다.
+     */
+    sectionOf?: Map<DraftSentence, number>;
+  } = {}
+): { removed: string; keptSimilarTo: string; scope?: 'article' }[] {
+  const log: { removed: string; keptSimilarTo: string; scope?: 'article' }[] = [];
   const flat: { para: DraftSentence[]; s: DraftSentence }[] = sec.paragraphs.flatMap((para) => para.map((s) => ({ para, s })));
   const dead = new Set<DraftSentence>();
   const common = commonStems(flat.map((x) => x.s.text));
@@ -309,10 +513,12 @@ export function mergeSemanticDuplicates(sec: { paragraphs: DraftSentence[][] }):
       if (dead.has(flat[j].s)) continue;
       const a = flat[i].s;
       const b = flat[j].s;
-      if (!isSemanticDuplicate(a, b, common)) continue;
+      if (opts.sectionOf && opts.sectionOf.get(a) === opts.sectionOf.get(b)) continue;
+      if (!isSemanticDuplicate(a, b, common, opts.bundleOf)) continue;
+      if (opts.sectionOf && hasExtraFacts(a.text, b.text)) continue; // 뒤 문장에만 있는 사실이 있으면 지우지 않는 쪽이 안전
       for (const id of b.cardIds) if (!a.cardIds.includes(id)) a.cardIds.push(id);
-      const keepB = normForSim(b.text).length > normForSim(a.text).length;
-      log.push({ removed: keepB ? a.text : b.text, keptSimilarTo: keepB ? b.text : a.text });
+      const keepB = !opts.sectionOf && normForSim(b.text).length > normForSim(a.text).length;
+      log.push({ removed: keepB ? a.text : b.text, keptSimilarTo: keepB ? b.text : a.text, ...(opts.sectionOf ? { scope: 'article' as const } : {}) });
       if (keepB) a.text = b.text;
       dead.add(b);
     }
