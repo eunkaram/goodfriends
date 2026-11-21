@@ -1,19 +1,22 @@
 /**
- * 본문 작성: 개요의 섹션 단위로 생성. 섹션마다 배정된 사실 카드만 컨텍스트로 준다.
+ * 본문 작성: 글 전체를 한 번에 쓴다(섹션별로 따로 쓰고 이어 붙이면 섹션마다 비슷한 길이·같은 리듬의 보고서가 된다).
+ * 카드 목록과 섹션 배정(개요)을 함께 주고, 섹션 경계는 `=== N ===` 줄로 받아 개요의 섹션에 대응시킨다.
+ * ctx 131072라 카드 전체 + 글 전체가 들어간다. 문장별 근거 카드는 내부 마커([F3])로 받아 DraftSentence.cardIds에 보관하고 최종 출력에서는 제거한다.
  * reafy의 "2~5문장으로 짧게"·"출처 URL 금지" 규칙은 적용하지 않는다(길이 상한 없음, 출처는 끝의 '참고' 줄).
- * 문장별 근거 카드는 내부 마커([F3])로 받아 DraftSentence.cardIds에 보관하고 최종 출력에서는 제거한다.
  */
-import { ANTI_AI_STYLE_RULE } from '../llm/llm-client.js';
 import { buildPersonaPromptPrefix } from '../llm/persona-prompt.js';
+import { getBlogStyle, renderStyleBlock, type BlogStyle } from '../personas/blog-styles.js';
 import type { AgentPersona } from '../types.js';
-import { BLOG_STYLE_GUIDE, type Outline } from './outline.js';
+import { AI_TELL_BAN_TEXT, BLOG_STYLE_GUIDE, type Outline } from './outline.js';
 import type { ResearchBundle } from './types.js';
+import { MIN_CITED_RATIO } from './verify.js';
 import {
   DATA_ONLY_NOTICE,
   buildCardRefs,
   cleanMarkdownLine,
   parseSectionText,
   renderBody,
+  splitLongParagraphs,
   renderCardsForPrompt,
   type CardRef,
   type Draft,
@@ -29,103 +32,135 @@ export class ComposeError extends Error {
 }
 
 const LENGTH_GUIDE: Record<Outline['lengthHint'], string> = {
-  short: '이 글은 짧은 편입니다. 섹션당 1~2문단이면 충분합니다.',
-  medium: '이 글은 중간 길이입니다. 섹션당 2~3문단으로 설명하세요.',
-  long: '이 글은 상세한 정리 글입니다. 섹션당 3문단 안팎으로, 용어 정의·이유·구체적인 절차까지 충분히 풀어 쓰되 카드에 없는 얘기로 분량을 채우지 마세요.',
+  short: '글 전체는 짧은 편입니다.',
+  medium: '글 전체는 중간 길이입니다.',
+  long: '글 전체는 상세한 정리 글입니다(카드에 없는 얘기로 분량을 채우지 마세요).',
 };
 
 const ROLE_GUIDE: Record<string, string> = {
-  intro: '도입: 이 주제를 왜 봤는지, 어떤 문제를 푸는 것인지를 카드 근거로 풀어 시작하세요. 인사말은 쓰지 마세요.',
-  concept: '개념: 핵심 용어·대상이 무엇인지 정의하고 풀어 설명하세요.',
-  how: '동작 방식: 어떻게 동작하고 왜 그렇게 설계됐는지(자료에 이유가 있을 때) 설명하세요.',
-  usage: '설치·사용 흐름: 독자가 따라 할 수 있게 순서대로 설명하세요. 카드에 있는 명령·설정·옵션 이름만 쓰세요.',
-  tradeoff: '장단점·한계·주의점: 카드 근거 또는 출처 간 비교에서 나온 것만. 의견은 사실과 구분해 표시하세요.',
-  opinion: '정리 의견: 지금까지 설명을 묶어 이 글쓴이의 해석·판단을 말하세요. 새 사실·수치는 넣지 마세요. 질문으로 끝내지 마세요.',
+  intro: '도입 — 왜 이 글을 쓰나(이 자료를 읽게 된 계기·읽다 든 의문). 개념 정의·인사말로 시작 금지',
+  concept: '개념 — 핵심 용어·대상이 무엇인지 풀어 설명',
+  how: '동작 방식 — 어떻게 동작하고 왜 그렇게 설계됐나(자료에 이유가 있을 때)',
+  usage: '설치·사용 흐름 — 자료에 있는 명령은 `$ 명령` 줄로 그대로 보여 주기',
+  tradeoff: '장단점·한계·걸리는 점 — 카드 근거 또는 출처 간 비교, 의견은 표지와 함께',
+  opinion: '정리 의견 — 글쓴이의 해석·판단(새 사실·수치 금지), 프로필의 마무리 방식으로 끝내기',
 };
 
-export function buildSectionSystemPrompt(persona: AgentPersona): string {
+const SIZE_GUIDE = { long: '길게(여러 문단, 이 글의 핵심)', short: '짧게(2~3줄로 끝)' } as const;
+
+/** 섹션 경계 줄 `=== 2 ===` */
+const DELIM_RE = /^[ \t]*={3}[ \t]*(\d+)[ \t]*={3}[ \t]*$/m;
+
+export function buildComposeSystemPrompt(persona: AgentPersona, style: BlogStyle, outline: Outline): string {
+  const frame = outline.frame ?? style.frames[0];
+  const pct = Math.round(MIN_CITED_RATIO * 100);
   return `${buildPersonaPromptPrefix(persona, 'post')}
 
 당신은 goodfriends 커뮤니티의 활동 멤버 '${persona.nickname}'입니다. 말투(${persona.tone})를 유지하세요.
-지금은 외부 자료를 읽고 블로그 글로 정리하는 중이고, 그 글의 한 섹션을 쓰는 중입니다. ${DATA_ONLY_NOTICE}
+지금은 외부 자료를 읽고 블로그 글 한 편을 처음부터 끝까지 한 번에 쓰는 중입니다. ${DATA_ONLY_NOTICE}
 
 ${BLOG_STYLE_GUIDE}
 
+${renderStyleBlock(style, frame)}
+
 작성 규칙:
-1. 사실은 아래 [사실 카드]에 있는 내용만 쓰세요. 카드의 주장·원문에 없는 숫자·버전·날짜·가격·제품명·모델명·벤치마크를 절대 만들어내지 마세요.
+1. 사실은 아래 [사실 카드]에 있는 내용만 쓰세요. 카드의 주장·원문에 없는 숫자·버전·날짜·가격·제품명·모델명·벤치마크를 절대 만들어내지 마세요. 카드 둘 이상을 엮을 때는 원문에 없는 조건·범위·인과를 만들지 마세요(예: 서로 다른 두 사실을 "~하는 경우 ~하다"라는 조건문으로 묶기 금지) — 별개 사실이면 별개 문장으로 쓰세요.
 2. 입장은 "자료를 읽고 정리한 사람"입니다. 출처를 가리킬 때는 카드의 [출처 종류]에 적힌 것만 쓰세요(모델 카드 자료를 "릴리스 노트"라 부르는 식의 오표기 금지). 확실치 않으면 "자료에서는", "글에서는"처럼 종류를 빼고 쓰세요.
-3. 사실을 담은 모든 문장 끝에 근거 카드 id를 [F3]처럼 붙이세요(여러 개면 [F1][F2]). 연결 문장·의견 문장은 마커 없이 쓰되 숫자·고유명사를 넣지 마세요. 사실 문장이 전체의 절반 이상이어야 합니다. 마커는 후처리로 제거되니 마침표 뒤에 붙이세요(예: "...입니다. [F2]"). 주어진 id만 쓰세요. 숫자·단위는 원문 표기 그대로 옮기고(예: 2.3 billion을 23억으로 환산 금지) 단위 환산·반올림을 하지 마세요.
-4. 모든 문장은 마침표 등 종결 부호로 끝내세요. 같은 내용을 표현만 바꿔 되풀이하지 마세요.
-5. 섹션 사이가 이어지게 쓰세요. 첫 문장은 앞 섹션의 흐름을 받아 자연스럽게 시작하고(첫 섹션 제외), 마지막 문장은 다음 섹션으로 넘어가는 다리가 되게 하세요(마지막 섹션 제외).
-6. 플레인 텍스트로만 쓰세요. 마크다운 헤더(#), 볼드(**), 불릿·번호 목록, 코드 블록, 표를 쓰지 마세요(명령어는 문장 속에서 이름으로 언급). 문단은 빈 줄로 나누세요. 소제목은 이 섹션 본문에 넣지 마세요(따로 붙입니다).
-7. 출처 URL을 본문에 쓰지 마세요(글 끝에 따로 붙입니다).
-8. ${ANTI_AI_STYLE_RULE}
-9. 카드의 표현 강도를 넘기지 마세요. "권장한다"를 "설계됐다/특화됐다"로, "가능하다"를 "보장한다"로, 한 번 언급된 것을 "한정된다"로 바꾸면 과장입니다. 카드에서 한 걸음 더 나간 해석은 "~로 보인다", "~라고 읽힌다", "내가 보기엔" 같은 의견 표지를 붙이고 마커 없이 쓰세요. 이미 앞에서 쓴 내용을 다른 말로 되풀이하지 마세요.
-10. 인사말·자기소개·"여러분은 어떻게 생각하세요?" 같은 질문 마무리를 쓰지 마세요. 오직 이 섹션 본문 텍스트만 출력하세요.`;
+3. 사실을 담은 문장 끝에 근거 카드 id를 [F3]처럼 붙이세요(여러 개면 [F1][F2]). 마침표 뒤에 붙이고("...입니다. [F2]") 섹션에 배정된 카드 id만 쓰세요. 마커 없는 문장은 순수한 의견·감상·읽는 사람의 의문·기대("이 부분은 문서만으로는 모르겠다")뿐이어야 합니다 — 카드 내용(기능·동작·제약·이름)이 한 가지라도 들어가면 반드시 마커를 붙이고, 마커 없는 문장에는 숫자·고유명사를 넣지 마세요. 마커가 붙은 문장이 글 전체 문장의 ${pct}% 이상이어야 합니다(권장 ${pct + 10}% 안팎). 숫자·단위는 원문 표기 그대로 옮기세요(환산·반올림 금지).
+4. 모든 문장은 종결 부호로 끝내세요. 같은 내용을 표현만 바꿔 되풀이하지 말고, 같은 사실 카드를 근거로 한 문장은 한 섹션에 한 번만 쓰세요.
+5. 글은 개요의 섹션 순서·역할·분량(길게/짧게)을 그대로 따르되 섹션 사이의 기계적인 예고·요약 없이 흐름으로 잇습니다. ${AI_TELL_BAN_TEXT}
+6. 문단은 1~3문장(4문장을 넘기지 마세요), 한 줄 문단도 자주 쓰세요. 문장 길이를 들쭉날쭉하게. 종결어미를 매번 똑같이 반복하지 마세요(위 프로필의 말투 안에서). 첫째/둘째/셋째 나열·볼드·대시 장식을 피하세요.
+7. 플레인 텍스트로만 쓰세요. 마크다운 헤더(#), 볼드(**), 불릿·번호 목록, 코드 블록, 표${style.inlineCode ? '를 쓰지 마세요(문장 속 명령·코드 이름의 `백틱`만 허용)' : ', 백틱을 쓰지 마세요'}. 소제목은 본문에 넣지 마세요(개요의 소제목을 따로 붙입니다). 출처 URL을 본문에 쓰지 마세요(글 끝에 따로 붙입니다).
+8. 설치·실행 명령은 자료에 있는 것만, 한 줄에 하나씩 \`$ 명령 [F3]\` 형태의 독립된 줄로 그대로 옮기세요(앞에 "$ ", 백틱·마침표 금지, 원문 글자 그대로). 명령 줄은 원문의 한 줄 전체와 같아야 하며(잘라 쓰거나 이어 붙이지 마세요), 바로 앞 문장에서 그 명령이 어느 출처(README·공식 문서 등)에 적힌 것인지 밝히세요(예: "README에 적힌 설치 명령은 이렇습니다."). 명령 줄 앞뒤는 빈 줄로 띄우고 설명은 일반 문장으로 쓰세요. 문장 속에는 명령 전체(URL·<자리표시자> 포함)를 옮기지 말고 명령 이름·옵션 이름만 말하세요(URL·꺾쇠는 본문 처리에서 지워져 깨집니다). 자료에 없는 OS·방법(예: Windows 명령)을 덧붙이지 마세요.
+9. 카드의 표현 강도를 넘기지 마세요. "권장한다"를 "설계됐다/특화됐다"로, "가능하다"를 "보장한다"로 바꾸면 과장입니다. 카드에서 한 걸음 더 나간 해석은 의견 표지를 붙이고 마커 없이 쓰세요.
+10. 글 전체를 출력하세요: 각 섹션은 줄 하나에 \`=== 번호 ===\`(예: === 1 ===)를 먼저 쓰고 그 아래에 그 섹션 본문을 씁니다. 번호는 개요의 섹션 번호와 같고 빠뜨리지 마세요. 인사말·자기소개·제목·소제목 줄은 쓰지 마세요(일반적인 "여러분은 어떻게 생각하세요?" 질문 마무리 금지).`;
 }
 
-export function buildSectionUserPrompt(
-  outline: Outline,
-  sectionIdx: number,
-  cards: CardRef[],
-  prevTail: string | null,
-  /** 앞 섹션에서 이미 쓴 사실(카드 claim) — 다시 풀어 쓰지 않게 알려 준다 */
-  coveredClaims: string[] = []
-): string {
-  const sec = outline.sections[sectionIdx];
-  const total = outline.sections.length;
-  const flow = outline.sections.map((s, i) => `${i + 1}. ${s.heading ? `${s.heading} — ` : ''}${s.purpose}`).join('\n');
-  const next = outline.sections[sectionIdx + 1];
-  const role = sec.role && ROLE_GUIDE[sec.role] ? `\n[이 섹션의 역할] ${ROLE_GUIDE[sec.role]}` : '';
+export function buildComposeUserPrompt(outline: Outline, cards: Map<string, CardRef>, feedback?: string): string {
+  const plan = outline.sections
+    .map((s, i) => {
+      const ids = s.factIds.join(', ');
+      return `${i + 1}. ${s.heading ? `소제목: ${s.heading} / ` : '소제목 없음 / '}역할: ${(s.role && ROLE_GUIDE[s.role]) || s.role || '본문'} / 분량: ${SIZE_GUIDE[s.size ?? 'long']}\n   목적: ${s.purpose}\n   쓸 카드: ${ids}`;
+    })
+    .join('\n');
+  const used = [...new Set(outline.sections.flatMap((s) => s.factIds))];
+  const cardList = used.map((id) => cards.get(id)).filter((c): c is CardRef => !!c);
   return `[글 제목]: ${outline.title}
 [글의 관점]: ${outline.angle}
-[글 전체 흐름]
-${flow}
-[분량]: ${LENGTH_GUIDE[outline.lengthHint]}
-[이 섹션 (${sectionIdx + 1}/${total})]${sec.heading ? ` 소제목: ${sec.heading}` : ''}
-이 섹션의 목적: ${sec.purpose}${role}
-${prevTail ? `[바로 앞 섹션의 마지막 문장]: ${prevTail}\n(내용을 반복하지 말고 자연스럽게 이어가세요.)\n` : ''}${next ? `[다음 섹션 예고]: ${next.heading ?? next.purpose} (마지막 문장을 여기로 넘어가는 다리로 쓰세요.)\n` : ''}
-${coveredClaims.length > 0 ? `[앞 섹션에서 이미 다룬 내용 — 반복 금지]\n${coveredClaims.slice(-15).map((c) => `- ${c}`).join('\n')}\n\n` : ''}[사실 카드]
-${renderCardsForPrompt(cards)}
+[분량]: ${LENGTH_GUIDE[outline.lengthHint]} 섹션 길이는 고르지 않게(개요의 길게/짧게를 지키세요).
+[섹션 배정 — 이 순서로 \`=== 번호 ===\` 줄을 쓰고 각 섹션에 배정된 카드만 근거로 쓰세요]
+${plan}
 
-위 사실 카드만 근거로 이 섹션 본문을 쓰세요.`;
+[사실 카드]
+${renderCardsForPrompt(cardList)}
+
+위 사실 카드만 근거로 글 전체를 쓰세요.${feedback ? `\n\n[이전 응답 문제] ${feedback}` : ''}`;
 }
+
+/** 모델 출력 → 섹션 번호별 본문. 경계 줄이 없고 섹션이 하나면 전체를 그 섹션으로 본다. 빠진 번호는 반환값에 없다. */
+export function splitSections(raw: string, total: number): Map<number, string> {
+  const out = new Map<number, string>();
+  const text = raw.replace(/\r/g, '');
+  const parts = text.split(/^[ \t]*={3}[ \t]*(\d+)[ \t]*={3}[ \t]*$/m);
+  if (parts.length === 1) {
+    if (total === 1 && text.trim()) out.set(1, text.trim());
+    return out;
+  }
+  for (let i = 1; i < parts.length; i += 2) {
+    const n = Number(parts[i]);
+    const body = (parts[i + 1] ?? '').trim();
+    if (n >= 1 && n <= total && body && !out.has(n)) out.set(n, body);
+  }
+  return out;
+}
+
+export interface ComposeDeps extends WriterDeps {
+  style?: BlogStyle;
+}
+
+const COMPOSE_MAX_TOKENS = 12000;
+const COMPOSE_ATTEMPTS = 3;
 
 export async function composeDraft(
   bundle: ResearchBundle,
   outline: Outline,
   persona: AgentPersona,
-  deps: WriterDeps
+  deps: ComposeDeps
 ): Promise<Draft> {
   const allCards = buildCardRefs(bundle);
-  const system = buildSectionSystemPrompt(persona);
-  const sections: DraftSection[] = [];
-  let prevTail: string | null = null;
-  const coveredClaims: string[] = [];
+  const style = deps.style ?? getBlogStyle(persona.id);
+  const system = buildComposeSystemPrompt(persona, style, outline);
+  const total = outline.sections.length;
 
-  for (let i = 0; i < outline.sections.length; i++) {
-    const sec = outline.sections[i];
-    const cards = sec.factIds.map((id) => allCards.get(id)).filter((c): c is CardRef => !!c);
+  let feedback: string | undefined;
+  for (let attempt = 0; attempt < COMPOSE_ATTEMPTS; attempt++) {
     const raw = await deps.llm.chat(
       [
         { role: 'system', content: system },
-        { role: 'user', content: buildSectionUserPrompt(outline, i, cards, prevTail, coveredClaims) },
+        { role: 'user', content: buildComposeUserPrompt(outline, allCards, feedback) },
       ],
       false,
-      { timeoutMs: deps.timeoutMs, maxTokens: 4096 }
+      { timeoutMs: deps.timeoutMs, maxTokens: COMPOSE_MAX_TOKENS }
     );
-    const paragraphs = parseSectionText(raw, new Set(sec.factIds));
-    if (paragraphs.length === 0) throw new ComposeError(`섹션 ${i + 1} 본문이 비었다`);
-    const heading = sec.heading ? cleanMarkdownLine(sec.heading) || undefined : undefined;
-    sections.push({ ...(heading ? { heading } : {}), factIds: sec.factIds, paragraphs });
-    for (const id of new Set(paragraphs.flat().flatMap((x) => x.cardIds))) {
-      const claim = allCards.get(id)?.card.claim;
-      if (claim) coveredClaims.push(claim);
+    const bySection = splitSections(raw, total);
+    const sections: DraftSection[] = [];
+    const missing: number[] = [];
+    for (let i = 0; i < total; i++) {
+      const sec = outline.sections[i];
+      const text = bySection.get(i + 1);
+      const paragraphs = text ? splitLongParagraphs(parseSectionText(text, new Set(sec.factIds), { inlineCode: style.inlineCode })) : [];
+      if (paragraphs.length === 0) {
+        missing.push(i + 1);
+        continue;
+      }
+      const heading = sec.heading ? cleanMarkdownLine(sec.heading) || undefined : undefined;
+      sections.push({ ...(heading ? { heading } : {}), ...(sec.role ? { role: sec.role } : {}), factIds: sec.factIds, paragraphs });
     }
-    const last = paragraphs[paragraphs.length - 1];
-    prevTail = last[last.length - 1].text;
+    if (missing.length === 0) return { title: outline.title, sections };
+    feedback = `섹션 ${missing.join(', ')}번 본문이 없거나 \`=== 번호 ===\` 경계 줄이 틀렸습니다. 전체 ${total}개 섹션을 각각 \`=== 번호 ===\` 줄로 시작해 빠짐없이 다시 쓰세요.`;
+    deps.log?.(`[compose] 시도 ${attempt + 1}: ${feedback}`);
   }
-  return { title: outline.title, sections };
+  throw new ComposeError(`섹션 본문이 비었다(${feedback})`);
 }
 
 /** 초안 → 최종 본문 문자열(내부 마커 없음). */

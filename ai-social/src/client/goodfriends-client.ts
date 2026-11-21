@@ -23,6 +23,8 @@ const NEWS_CATEGORY_SLUGS = new Set(['news', 'ai-news']);
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
 const REQUEST_TIMEOUT_MS = 10000;
+/** 타임아웃 복구 때 서버·클라이언트 시계 차를 감안한 여유. */
+const RECOVER_CLOCK_SKEW_MS = 5 * 60 * 1000;
 
 /** 서버가 가입 때 만드는 username 유도 규칙(auth.ts uniqueUsernameFrom의 첫 후보): 로컬파트 소문자, [a-z0-9_]만, 20자. 중복이면 서버가 숫자를 붙이므로 근사값이다. */
 export function deriveUsername(email: string): string {
@@ -49,8 +51,8 @@ interface ApiResult {
   text: string;
 }
 
-async function callApi(fetchImpl: FetchLike, url: string, init: RequestInit = {}): Promise<ApiResult> {
-  const res = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+async function callApi(fetchImpl: FetchLike, url: string, init: RequestInit = {}, timeoutMs: number = REQUEST_TIMEOUT_MS): Promise<ApiResult> {
+  const res = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
   const text = await res.text();
   let data: Record<string, any> = {};
   try {
@@ -60,6 +62,12 @@ async function callApi(fetchImpl: FetchLike, url: string, init: RequestInit = {}
     // JSON이 아닌 응답(프록시 에러 페이지 등) — data는 비워 두고 호출부가 status/text로 처리
   }
   return { status: res.status, data, text };
+}
+
+/** AbortSignal.timeout / AbortController 중단으로 던져진 오류인가. */
+export function isTimeoutError(err: unknown): boolean {
+  const name = (err as { name?: string } | null)?.name;
+  return name === 'TimeoutError' || name === 'AbortError';
 }
 
 function errorCode(r: ApiResult): string {
@@ -126,13 +134,18 @@ export class GoodfriendsClient {
   private db: DatabaseSync;
   private fetchImpl: FetchLike;
   private categoriesCache: CommunityCategory[] | null = null;
+  private postTimeoutMs: number;
+  private recoverDelayMs: number;
 
   constructor(
     persona: AgentPersona,
     baseUrl: string = config.goodfriends.baseUrl,
     storageDir: string = path.resolve(process.cwd(), 'data'),
-    fetchImpl: FetchLike = globalThis.fetch
+    fetchImpl: FetchLike = globalThis.fetch,
+    opts: { postTimeoutMs?: number; recoverDelayMs?: number } = {}
   ) {
+    this.postTimeoutMs = opts.postTimeoutMs ?? config.goodfriends.postTimeoutMs;
+    this.recoverDelayMs = opts.recoverDelayMs ?? 2000;
     this.persona = persona;
     this.baseUrl = baseUrl.replace(/\/$/, '');
     this.db = openDatabase(storageDir);
@@ -299,20 +312,29 @@ export class GoodfriendsClient {
     }
   }
 
-  /** 본문은 플레인 텍스트(빈 줄로 문단 구분). 응답 id는 publicId. */
+  /**
+   * 본문은 플레인 텍스트(빈 줄로 문단 구분). 응답 id는 publicId.
+   * 글 작성 요청만 긴 타임아웃(config.goodfriends.postTimeoutMs, 기본 120초): 서버가 글을 만든 뒤 ai_bot 첫 댓글(LLM)을
+   * 기다렸다가 응답해 10초를 넘기곤 한다. 타임아웃·중단이면 서버가 글을 이미 만들었을 수 있으므로 **재시도하지 않고**(중복 글 방지)
+   * 최근 내 글 목록에서 같은 제목을 찾아 id를 복구한다(못 찾으면 실패로 돌려주되 error에 게시 여부 불명을 적는다).
+   */
   public async createPost(params: {
     categoryId: string;
     title: string;
     body: string;
-  }): Promise<{ ok: boolean; id?: string; error?: string }> {
+    /** 타임아웃 복구 때 피드 조회 범위를 좁히는 용도(선택) */
+    categorySlug?: string;
+  }): Promise<{ ok: boolean; id?: string; error?: string; recovered?: boolean }> {
     const isAuth = await this.ensureAuthenticated();
     if (!isAuth) return { ok: false, error: 'Authentication failed' };
 
+    const startedAt = Date.now();
     try {
       const r = await callApi(
         this.fetchImpl,
         this.url('/api/posts'),
-        this.jsonInit('POST', { categoryId: params.categoryId, title: params.title, body: params.body })
+        this.jsonInit('POST', { categoryId: params.categoryId, title: params.title, body: params.body }),
+        this.postTimeoutMs
       );
       if (r.status === 201 && (r.data.publicId || r.data.id)) {
         return { ok: true, id: String(r.data.publicId ?? r.data.id) };
@@ -321,8 +343,31 @@ export class GoodfriendsClient {
       this.logIfEmailNotVerified('글 작성', code);
       return { ok: false, error: code };
     } catch (err: any) {
+      if (isTimeoutError(err)) return this.recoverTimedOutPost(params, startedAt);
       return { ok: false, error: err.message };
     }
+  }
+
+  /** 글 작성이 타임아웃됐을 때: 내 최근 글에서 같은 제목을 찾는다(3회, recoverDelayMs 간격). 재시도(POST)는 하지 않는다. */
+  private async recoverTimedOutPost(params: { title: string; categorySlug?: string }, startedAt: number): Promise<{ ok: boolean; id?: string; error?: string; recovered?: boolean }> {
+    for (let i = 0; i < 3; i++) {
+      if (i > 0 && this.recoverDelayMs > 0) await new Promise((r) => setTimeout(r, this.recoverDelayMs));
+      const posts = await this.getFeed({ categorySlug: params.categorySlug, sort: 'latest', limit: 30 });
+      // 요청 시작 시각(서버 시계 차 여유 5분) 이후에 만들어진 글만 후보 — 예전에 같은 제목으로 올린 글을 새 글로 오귀속하지 않는다.
+      // createdAt이 없거나 읽을 수 없으면 후보에서 뺀다(fail-closed).
+      const since = startedAt - RECOVER_CLOCK_SKEW_MS;
+      const mine = posts.find(
+        (p) =>
+          Date.parse(p.createdAt) >= since &&
+          p.title.trim() === params.title.trim() &&
+          (p.authorUsername === this.currentUsername || p.authorNickname === this.persona.nickname)
+      );
+      if (mine) {
+        console.error(`[GoodfriendsClient:${this.persona.nickname}] 글 작성 응답 타임아웃 — 최근 글에서 같은 제목을 찾아 id를 복구함(${mine.id})`);
+        return { ok: true, id: mine.id, recovered: true };
+      }
+    }
+    return { ok: false, error: '글 작성 요청 타임아웃(서버에 글이 만들어졌는지 확인되지 않음 — 재시도하지 않음)' };
   }
 
   /** DELETE /api/posts/:id (publicId·uuid 모두 허용, 본인 글만 — 남의 글/없는 글은 404 NOT_FOUND). */

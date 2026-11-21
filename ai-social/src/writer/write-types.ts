@@ -88,10 +88,21 @@ export interface DraftSentence {
   text: string;
   /** 이 문장의 근거 카드 id (내부 마커에서 추출, 최종 출력에는 없다) */
   cardIds: string[];
+  /**
+   * 설치·실행 명령 줄(`$ 명령` 형태). 평문 본문에서 한 줄 문단으로 그대로 보여 준다(백틱·마침표·URL 제거 없이).
+   * 원문(근거 카드의 출처 텍스트)에 있는 명령만 허용한다 — verify가 글자 그대로 대조한다.
+   */
+  code?: boolean;
+  /** 내부 표식: 바로 앞 문장이 지워진 문장(문맥 이음 후보). verify가 이음 단계 뒤에 지운다. */
+  orphaned?: boolean;
+  /** 내부 표식: 섹션 첫 문장이 지워져 이 문장이 새 첫 문장이 됨(지시어 여부와 무관하게 이음 대상). */
+  orphanFirst?: boolean;
 }
 
 export interface DraftSection {
   heading?: string;
+  /** 개요에서 맡은 역할(intro·tradeoff·opinion …). 검증 뒤에도 도입·장단점·의견 섹션이 남았는지 최종 관문이 확인한다. */
+  role?: string;
   /** 개요가 배정한 카드 id */
   factIds: string[];
   /** 문단 → 문장 */
@@ -115,12 +126,20 @@ const DOT_PLACEHOLDER = '\u0001';
  * 줄바꿈은 문장 경계다(줄마다 따로 분리 — 다음 줄의 마커가 앞 줄의 근거로 번지지 않게). 마커만 있는 줄은 앞 문장에 붙는다.
  * e.g. / i.e. / vs. 같은 약어의 마침표에서는 문장을 자르지 않는다.
  */
-export function parseSectionText(raw: string, allowed: Set<string>): DraftSentence[][] {
+export function parseSectionText(raw: string, allowed: Set<string>, opts: MarkdownOpts = {}): DraftSentence[][] {
   const paragraphs: DraftSentence[][] = [];
   for (const para of raw.replace(/\r/g, '').split(/\n\s*\n/)) {
-    const sentences: DraftSentence[] = [];
+    let sentences: DraftSentence[] = [];
     for (const rawLine of para.split('\n')) {
-      const line = cleanMarkdownLine(rawLine);
+      // 명령 줄: "$ 명령 [F3]" — 그대로 한 줄 문단으로 보존한다(원문 대조는 verify).
+      const cmd = parseCommandLine(rawLine, allowed);
+      if (cmd) {
+        if (sentences.length > 0) paragraphs.push(sentences);
+        paragraphs.push([cmd]);
+        sentences = [];
+        continue;
+      }
+      const line = cleanMarkdownLine(rawLine, opts);
       if (!line) continue;
       const protectedLine = line.replace(ABBREV_RE, (m) => m.replace(/\./g, DOT_PLACEHOLDER));
       const re = /.+?(?:[.!?]["')」”]?|$)(?:\s*\[[Ff]\d+\])*(?=\s|$)/gs;
@@ -144,8 +163,54 @@ export function parseSectionText(raw: string, allowed: Set<string>): DraftSenten
   return paragraphs;
 }
 
+/** 문단 하나에 넣는 문장 수 상한. 사람 블로그는 문단이 1~3문장이다(조사: 한 줄 문단도 자주). */
+export const MAX_PARAGRAPH_SENTENCES = 4;
+
+/**
+ * 너무 긴 문단(문장 5개 이상)을 문장 경계에서 2~3문장씩 균형 있게 나눈다. 문장은 그대로이고 문단 구분만 늘린다.
+ * 명령 줄(code)은 이미 한 줄 문단이라 건드리지 않는다.
+ */
+export function splitLongParagraphs(paragraphs: DraftSentence[][], max = MAX_PARAGRAPH_SENTENCES): DraftSentence[][] {
+  const out: DraftSentence[][] = [];
+  for (const para of paragraphs) {
+    if (para.length <= max) {
+      out.push(para);
+      continue;
+    }
+    const chunks = Math.ceil(para.length / 3);
+    const base = Math.floor(para.length / chunks);
+    let extra = para.length % chunks;
+    let i = 0;
+    for (let c = 0; c < chunks; c++) {
+      const size = base + (extra-- > 0 ? 1 : 0);
+      out.push(para.slice(i, i + size));
+      i += size;
+    }
+  }
+  return out;
+}
+
+/** `$ 명령 [F3]` 한 줄 → 명령 문장(마커는 cardIds로). 명령 줄이 아니면 null. 백틱은 걷어내지만 URL·마침표는 보존한다. */
+export function parseCommandLine(rawLine: string, allowed: Set<string>): DraftSentence | null {
+  const m = /^\s*(?:`{1,3})?\$\s+(\S.*?)\s*(?:`{1,3})?\s*((?:\[[Ff]\d+\]\s*)*)$/.exec(rawLine);
+  if (!m) return null;
+  const ids: string[] = [];
+  for (const mm of m[2].matchAll(MARKER_RE)) {
+    const id = `F${Number(mm[1])}`;
+    if (allowed.has(id) && !ids.includes(id)) ids.push(id);
+  }
+  const cmd = m[1].replace(/`/g, '').replace(MARKER_RE, '').replace(/\s+/g, ' ').trim();
+  if (!cmd) return null;
+  return { text: `$ ${cmd}`, cardIds: ids, code: true };
+}
+
 /** 줄 단위 마크다운·HTML 제거: 헤더, 불릿, 번호 목록, 인용, 표, 링크 `[텍스트](url)`, 볼드/이탤릭/취소선/백틱, HTML 태그. */
-export function cleanMarkdownLine(line: string): string {
+export interface MarkdownOpts {
+  /** true면 문장 속 `인라인 백틱`(명령·코드 이름)을 보존한다(문체 프로필 inlineCode). */
+  inlineCode?: boolean;
+}
+
+export function cleanMarkdownLine(line: string, opts: MarkdownOpts = {}): string {
   let s = line.trim();
   if (/^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$/.test(s) && s.includes('-') && /[|]/.test(s)) return ''; // 표 구분선
   if (/^\|.*\|$/.test(s)) s = s.slice(1, -1).split('|').map((c) => c.trim()).filter(Boolean).join(', ');
@@ -158,19 +223,19 @@ export function cleanMarkdownLine(line: string): string {
     .replace(/^>\s?/, '')
     .replace(/^[-*•+]\s+/, '')
     .replace(/^\d+[.)]\s+/, '')
-    .replace(/\*\*|__|~~|`/g, '')
+    .replace(opts.inlineCode ? /\*\*|__|~~/g : /\*\*|__|~~|`/g, '')
     .replace(/(?<![\w*])\*(?!\s)([^*\n]+?)\*(?![\w*])/g, '$1')
     .replace(/(?<!\w)_(?!\s)([^_\n]+?)_(?!\w)/g, '$1');
   return s.trim();
 }
 
 /** 마크다운·HTML 잔여물 검출(검증용). 비어 있으면 깨끗. */
-export function findMarkdownResidue(text: string): string[] {
+export function findMarkdownResidue(text: string, opts: MarkdownOpts = {}): string[] {
   const found: string[] = [];
   const t = text.trim();
   if (/^#{1,6}\s/.test(t)) found.push('마크다운 헤더');
   if (/\*\*|__|~~/.test(t)) found.push('볼드/취소선');
-  if (/`/.test(t)) found.push('백틱');
+  if (!opts.inlineCode && /`/.test(t)) found.push('백틱');
   if (/\[[^\]]*\]\([^)]*\)/.test(t)) found.push('마크다운 링크');
   if (/^[-*•+]\s/.test(t) || /^\d+[.)]\s/.test(t)) found.push('불릿/번호 목록');
   if (/^\|.*\|$/.test(t)) found.push('표');
@@ -224,7 +289,7 @@ export function renderBody(
   for (const [secIdx, sec] of draft.sections.entries()) {
     if (sec.heading) blocks.push(sec.heading);
     for (const para of sec.paragraphs) {
-      blocks.push(para.map((s) => polishSentenceText(s.text)).join(' '));
+      blocks.push(para.map((s) => (s.code ? s.text : polishSentenceText(s.text))).join(' '));
       for (const s of para) {
         for (const id of s.cardIds) {
           const url = cards.get(id)?.card.url;

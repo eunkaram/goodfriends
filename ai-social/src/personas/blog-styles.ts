@@ -1,0 +1,216 @@
+/**
+ * 페르소나별 블로그 문체 프로필. 데이터는 content/blog-styles.json(페르소나 id 키) — SQLite·마이그레이션과 무관하게
+ * 코드가 id로 읽는다. 근거: .agents/handoff/blog-style-research.md (사람 블로그 6편 A~F의 문체 조사).
+ * 프로필은 "말투·이야기 진행·내용 구성"만 정한다. 사실·근거 규칙(카드 근거, 지어낸 경험 금지)은 프로필과 무관하게 항상 적용된다.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const STYLES_PATH = path.join(__dirname, 'content', 'blog-styles.json');
+
+/** 한 글 안에서 일관해야 하는 종결 말투. */
+export type Register = 'hapsyo' | 'haeyo' | 'da' | 'eumseum';
+export const REGISTERS: Register[] = ['hapsyo', 'haeyo', 'da', 'eumseum'];
+export const REGISTER_LABEL: Record<Register, string> = {
+  hapsyo: '합니다체(~합니다, ~입니다)',
+  haeyo: '해요체(~해요, ~거든요, ~죠?)',
+  da: '평서체(~다, ~이다)',
+  eumseum: '음슴체(~함, ~임, ~인 듯)',
+};
+
+/** 종결 어미 금지 목록(다른 말투로 새지 않게 프롬프트에 못박는다). */
+export const REGISTER_BAN: Record<Register, string> = {
+  hapsyo: '"~해요/~이에요/~거든요/~더라고요/~네요"와 "~한다/~이다/~했다", "~함/~임"으로 끝내지 마세요',
+  haeyo: '"~합니다/~입니다/~됩니다/~습니다"와 "~한다/~이다/~했다", "~함/~임"으로 끝내지 마세요(인용·고유명사 제외, 모든 문장이 ~요/~죠/~네요/~더라고요 계열)',
+  da: '"~합니다/~입니다"와 "~해요/~이에요", "~함/~임"으로 끝내지 마세요',
+  eumseum: '"~합니다/~입니다", "~해요/~이에요", "~한다/~이다/~했다"로 끝내지 마세요(문장 끝은 ~함/~임/~듯/~됨 같은 음슴체)',
+};
+
+/** 이모지 허용 수준: none=0개, minimal=글 전체 2개 이하, light=4개 이하(페르소나가 이모지를 자주 쓰는 성격일 때). */
+export type EmojiLevel = 'none' | 'minimal' | 'light';
+export const EMOJI_LEVELS: EmojiLevel[] = ['none', 'minimal', 'light'];
+export const EMOJI_MAX: Record<EmojiLevel, number> = { none: 0, minimal: 2, light: 4 };
+/** ㅋㅋ·ㅎㅎ 허용 수준: none=0회, rare=글 전체 2회 이하, some=4회 이하. */
+export type LaughterLevel = 'none' | 'rare' | 'some';
+export const LAUGHTER_LEVELS: LaughterLevel[] = ['none', 'rare', 'some'];
+export const LAUGHTER_MAX: Record<LaughterLevel, number> = { none: 0, rare: 2, some: 4 };
+
+/** 도입 방식 — 모두 "왜 이 글을 쓰나"로 시작한다(개념 정의로 시작 금지). */
+export type IntroStyle = 'trigger' | 'reader-questions' | 'conclusion-first' | 'aphorism-twist' | 'self-define';
+export const INTRO_STYLES: IntroStyle[] = ['trigger', 'reader-questions', 'conclusion-first', 'aphorism-twist', 'self-define'];
+export const INTRO_GUIDE: Record<IntroStyle, string> = {
+  trigger: '계기로 시작: 이 자료를 읽게 된 이유나 읽다가 걸린 의문 한두 문장(자료 제목·내용에서 든 궁금증에 한정 — 개인사·지인 추천·업무 경험을 지어내지 않는다) → 이 글에서 따라갈 것 한 줄.',
+  'reader-questions': '독자가 할 법한 질문 두세 개를 짧게 늘어놓고(자료 내용으로 풀리는 질문만) → "나도 이 부분이 궁금해서 읽어 봤다"로 받는다.',
+  'conclusion-first': '결론부터: 읽고 난 뒤의 판단 한 줄을 먼저 말하고 → 왜 이 자료를 읽게 됐는지·그 판단의 이유를 풀어 간다(판단은 자료 해석 범위 안에서).',
+  'aphorism-twist': '누구나 아는 통념·흔한 말로 시작해 "하지만"으로 한 번 뒤집는다(실존 인물 인용·출처 불명 격언 금지) → 그래서 이 자료를 읽어 봤다.',
+  'self-define': '한 줄로 이 글의 정체를 스스로 규정한다(예: 읽고 정리한 메모, 따라가 본 기록 — 직접 해 봤다는 뜻 금지) → 짧은 배경 한두 문장.',
+};
+
+/** 소제목 스타일. */
+export type HeadingStyle = 'question' | 'situation' | 'step' | 'claim' | 'definition' | 'casual-question';
+export const HEADING_STYLES: HeadingStyle[] = ['question', 'situation', 'step', 'claim', 'definition', 'casual-question'];
+export const HEADING_GUIDE: Record<HeadingStyle, string> = {
+  question: '독자 질문형("그럼 설정은 어디서 하나요?" 식, 구체적으로)',
+  situation: '상황 서술형("~할 경우", "~가 필요할 때"로 통일)',
+  step: '단계형("1단계: 동작", "문제 1: …" — 절차가 있는 섹션에만, 번호는 "N단계:" 형태로만)',
+  claim: '주장형 문장(제목이 곧 결론, 예: "A보다 B가 먼저다" 식 — 자료가 받쳐 주는 주장만)',
+  definition: '"X란?", "X의 장점", "X의 단점", "어떤 경우에 유용할까?" 식의 짧은 라벨',
+  'casual-question': '구어 질문형("주요 특징은?", "뭐가 달라졌나?" 식으로 짧게)',
+};
+
+/** 제목 스타일("X: Y 분석" 같은 보고서형 제목 금지). */
+export type TitleStyle = 'plain' | 'question' | 'claim' | 'log';
+export const TITLE_STYLES: TitleStyle[] = ['plain', 'question', 'claim', 'log'];
+export const TITLE_GUIDE: Record<TitleStyle, string> = {
+  plain: '읽다가 든 생각이 담긴 자연스러운 평서형 한 줄(예: "~를 읽다가 ~가 눈에 걸린다" — "써 보니/설치해 보니/돌려 보니"처럼 직접 해 봤다는 뜻은 금지)',
+  question: '독자가 궁금해할 질문형 한 줄',
+  claim: '글의 결론·관점을 한 줄로 말하는 주장형',
+  log: '기록·메모형("~ 읽고 정리한 메모", "~ 따라가 본 기록" — 직접 해 봤다는 뜻은 금지)',
+};
+
+/** 전개 틀(사람 블로그 조사의 A~F). 한 페르소나가 둘을 갖고 글마다 번갈아 쓴다. */
+export type Frame = 'practice' | 'claims' | 'argument' | 'progress' | 'review' | 'steps';
+export const FRAMES: Frame[] = ['practice', 'claims', 'argument', 'progress', 'review', 'steps'];
+export const FRAME_GUIDE: Record<Frame, string> = {
+  practice:
+    '입문 실습기형(조사 A): 가볍게 계기를 말하고 → 이게 뭔지 구어로 풀고 → 설치·사용 흐름을 따라가고(명령은 원문 그대로) → 읽고 느낀 점 → 가볍게 다음에 읽어 볼 것으로 끝낸다. 장단점·한계 섹션은 느낀 점 안에 녹인다.',
+  claims:
+    '주장 정리형(조사 B): 독자의 의문 → "처음엔 이렇게 이해했는데 읽고 보니 관점이 바뀌었다"(자료로 설명되는 만큼만) → 소제목마다 주장 하나씩 근거와 함께 → 결론 한 줄 + 바로 할 일/하지 말 일.',
+  argument:
+    '논증형(조사 C): 흔한 통념이나 기대로 시작해 긍정 → "하지만" 반전 → 상황별로 따져 보기(~할 경우) → 반대 입장도 한 번 인정("물론 ~는 아니다") → 짧은 결론.',
+  progress:
+    '진행형 보고(조사 D): 독자 고민 → 공감 → 결론부터 → 소제목 "질문 — 한 줄 주장" 형태로 왜/어떻게를 짧은 문답처럼 → 요약 세 가지 → "나도 아직 읽는 중/한가운데"라는 진행형 상태로 끝낸다.',
+  review:
+    '도구 소개·평가형(조사 E): 내가 겪은(읽다 걸린) 문제 → 다룰 범위 한 줄 → "X란?" → 어떻게 동작하나 → 장점 → 단점·걸리는 점 → 어떤 경우에 쓸 만한가 → 평가 + "최종 판단은 읽는 사람의 몫" 단서. 장단점 길이를 억지로 맞추지 않는다.',
+  steps:
+    '단계 기록형(조사 F): 한 줄 자기 규정 → 짧은 배경 → 1단계·2단계… 순서대로(원문의 명령·설정을 그대로) → 막힐 만한 곳은 "문제 1:" 식으로 따로 → 결론 2가지 + 한 문장 일반화 + 기준이 된 문서·버전.',
+};
+
+/** 마무리 방식. */
+export type ClosingStyle = 'next-post' | 'action-list' | 'generalization' | 'status' | 'question';
+export const CLOSING_STYLES: ClosingStyle[] = ['next-post', 'action-list', 'generalization', 'status', 'question'];
+export const CLOSING_GUIDE: Record<ClosingStyle, string> = {
+  'next-post': '가볍게 다음에 읽어 볼 것을 예고하며 끝낸다(새 사실 없이, "다음엔 ~도 읽어 볼까 한다" 수준).',
+  'action-list': '독자가 바로 할 일을 문장으로 두세 가지 나열하고 끝낸다(첫째/둘째 표기 없이 자연스럽게, 근거는 카드 범위 안).',
+  generalization: '한 문장으로 일반화·정리하고 끝낸다(새 사실·수치 금지, 평가 뒤에 "최종 판단은 직접 확인해서"라는 단서).',
+  status: '아직 확인하지 못한 것·읽는 중인 상태로 끝낸다("아직 ~는 모르겠다" — 진행형 솔직함).',
+  question: '이 글 주제에 대한 구체적인 질문 하나로 끝낸다("여러분은 어떻게 생각하세요?" 같은 일반 질문 금지, 독자 상황을 묻는 한 줄).',
+};
+
+export interface BlogStyle {
+  register: Register;
+  /** 글 안에서 반복되는 말버릇 2~3개(연결어·표지) */
+  tics: string[];
+  emoji: EmojiLevel;
+  laughter: LaughterLevel;
+  intro: IntroStyle;
+  headingStyle: HeadingStyle;
+  titleStyle: TitleStyle;
+  /** 전개 틀 2개 — 글마다 하나를 고른다(같은 틀 반복 방지) */
+  frames: Frame[];
+  /** 의견 표지 2~3개("제가 이해한 흐름은", "솔직히" …) */
+  opinionMarkers: string[];
+  closing: ClosingStyle;
+  /** 그 페르소나 고유의 덧붙임(선택) */
+  extra?: string;
+  /** true면 명령·코드 이름을 문장 속 `백틱`으로 감싸는 것을 허용한다(goodfriends 본문은 평문이라 백틱이 그대로 보이지만 개발 블로그에선 자연스럽다). */
+  inlineCode?: boolean;
+}
+
+/** 페르소나 id 10명 — 모두 프로필이 있어야 한다(테스트로 고정). */
+export const PERSONA_IDS = [
+  'gf-qna', 'gf-idea', 'gf-free', 'gf-frontier', 'gf-local', 'gf-agents', 'gf-aiservice', 'gf-coding', 'gf-automation', 'gf-creative',
+] as const;
+
+/** 프로필 한 건 검증. 문제 목록(비면 통과). */
+export function validateBlogStyle(s: any): string[] {
+  const out: string[] = [];
+  if (!s || typeof s !== 'object') return ['프로필이 객체가 아니다'];
+  const inSet = (v: unknown, set: readonly string[]) => typeof v === 'string' && set.includes(v);
+  if (!inSet(s.register, REGISTERS)) out.push('register');
+  if (!Array.isArray(s.tics) || s.tics.length < 2 || s.tics.length > 3 || s.tics.some((t: unknown) => typeof t !== 'string' || !t.trim())) out.push('tics(2~3개)');
+  if (!inSet(s.emoji, EMOJI_LEVELS)) out.push('emoji');
+  if (!inSet(s.laughter, LAUGHTER_LEVELS)) out.push('laughter');
+  if (!inSet(s.intro, INTRO_STYLES)) out.push('intro');
+  if (!inSet(s.headingStyle, HEADING_STYLES)) out.push('headingStyle');
+  if (!inSet(s.titleStyle, TITLE_STYLES)) out.push('titleStyle');
+  if (!Array.isArray(s.frames) || s.frames.length < 2 || new Set(s.frames).size !== s.frames.length || s.frames.some((f: unknown) => !inSet(f, FRAMES))) out.push('frames(서로 다른 2개 이상)');
+  if (!Array.isArray(s.opinionMarkers) || s.opinionMarkers.length < 2 || s.opinionMarkers.length > 3 || s.opinionMarkers.some((t: unknown) => typeof t !== 'string' || !t.trim())) out.push('opinionMarkers(2~3개)');
+  if (!inSet(s.closing, CLOSING_STYLES)) out.push('closing');
+  if (s.extra !== undefined && typeof s.extra !== 'string') out.push('extra');
+  if (s.inlineCode !== undefined && typeof s.inlineCode !== 'boolean') out.push('inlineCode');
+  return out;
+}
+
+/** 프로필이 없는 페르소나(테스트용·신규 계정)의 기본 문체: 담백한 합니다체, 계기 도입, 도구 소개형. */
+export const DEFAULT_BLOG_STYLE: BlogStyle = {
+  register: 'hapsyo',
+  tics: ['다만', '정확히는'],
+  emoji: 'none',
+  laughter: 'none',
+  intro: 'trigger',
+  headingStyle: 'claim',
+  titleStyle: 'plain',
+  frames: ['review', 'claims'],
+  opinionMarkers: ['제가 이해한 흐름은', '솔직히'],
+  closing: 'generalization',
+};
+
+let cache: Record<string, BlogStyle> | null = null;
+
+export function loadBlogStyles(filePath = STYLES_PATH): Record<string, BlogStyle> {
+  if (filePath === STYLES_PATH && cache) return cache;
+  const data = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Record<string, unknown>;
+  const out: Record<string, BlogStyle> = {};
+  for (const [id, raw] of Object.entries(data)) {
+    const problems = validateBlogStyle(raw);
+    if (problems.length > 0) throw new Error(`blog-styles.json: ${id} 프로필 오류 — ${problems.join(', ')}`);
+    out[id] = raw as BlogStyle;
+  }
+  if (filePath === STYLES_PATH) cache = out;
+  return out;
+}
+
+/** 페르소나 id의 문체 프로필(없으면 기본 문체). */
+export function getBlogStyle(personaId: string): BlogStyle {
+  return loadBlogStyles()[personaId] ?? DEFAULT_BLOG_STYLE;
+}
+
+function hash(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+
+/** 글(주제)마다 프로필의 틀 중 하나를 결정적으로 고른다. avoid(최근에 쓴 틀)가 있으면 그것을 피한다. */
+export function pickFrame(style: BlogStyle, seed: string, avoid?: Frame): Frame {
+  const choices = style.frames.filter((f) => f !== avoid);
+  const pool = choices.length > 0 ? choices : style.frames;
+  return pool[hash(seed) % pool.length];
+}
+
+/**
+ * 위의 페르소나 지침(systemPrompt)에 이모지·ㅋㅋ·번호 목록·글머리표·볼드·백틱 같은 서식 습관이 있어도
+ * 블로그 글에서는 이 문체 블록과 작성 규칙이 우선한다(한 프롬프트 안에서 지시가 충돌하지 않게 우선순위를 못박는다).
+ */
+export const FORMAT_PRECEDENCE =
+  '- [서식 우선순위] 위 페르소나 지침에 이모지·ㅋㅋ·번호 목록·글머리표·볼드·백틱 같은 서식 습관이 있어도, 이 블로그 글에서는 이 문체 블록과 작성 규칙이 우선합니다. 번호·글머리표로 나열할 내용은 "먼저/그다음" 같은 문장으로 풀어 쓰세요.';
+
+/** 개요·본문 프롬프트에 넣는 "이 페르소나의 블로그 문체" 블록. */
+export function renderStyleBlock(style: BlogStyle, frame: Frame): string {
+  const emoji = style.emoji === 'none' ? '이모지는 쓰지 않습니다.' : `이모지는 글 전체에서 ${EMOJI_MAX[style.emoji]}개 이하로만 씁니다.`;
+  const laughter = style.laughter === 'none' ? 'ㅋㅋ·ㅎㅎ 같은 자모는 쓰지 않습니다.' : `ㅋㅋ·ㅎㅎ는 글 전체에서 ${LAUGHTER_MAX[style.laughter]}번 이하로만 씁니다.`;
+  return `[이 글의 문체 — 당신의 블로그 말투]
+- 종결 말투: ${REGISTER_LABEL[style.register]}. 글 전체 모든 문장을 이 한 가지로 일관하세요(섞지 마세요): ${REGISTER_BAN[style.register]}.
+- 말버릇(글 안에서 두세 번 자연스럽게): ${style.tics.map((t) => `"${t}"`).join(', ')}
+- ${emoji} ${laughter}
+- 의견 표지(의견·해석 문장 앞에): ${style.opinionMarkers.map((t) => `"${t}"`).join(', ')}
+- 도입: ${INTRO_GUIDE[style.intro]}
+- 소제목: ${HEADING_GUIDE[style.headingStyle]}
+- 제목: ${TITLE_GUIDE[style.titleStyle]}
+- 전개 틀: ${FRAME_GUIDE[frame]}
+- 마무리: ${CLOSING_GUIDE[style.closing]}${style.extra ? `\n- 덧붙임: ${style.extra}` : ''}
+${FORMAT_PRECEDENCE}${style.inlineCode ? '\n- 명령·코드 이름은 문장 속에서 `백틱`으로 감싸도 됩니다(블록·줄 전체 코드는 `$ 명령` 줄 규칙).' : ''}`;
+}

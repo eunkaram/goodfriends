@@ -17,3 +17,4 @@
 2026-11-20 docs-20261120 문서만 변경 확인(README·AGENTS·PLAN·ai-social/README), 설정 이름 config.ts와 대조 일치, 비밀값·새 내부 주소 없음 → 커밋. 서버 설정은 적용하지 않았으므로(데몬 미설치) install_summary 13절 기록 없음
 2026-11-20 ai-social-cleanup PASS → 커밋 — Bryan 삭제 승인, 434 tests·typecheck 통과, used_source_urls 스키마·externalSearchProb는 사용처 있어 유지. Bryan이 push 승인
 - 2026-11-20 ai-social-blog-quality: QA PASS(1회차, 낮음 7건). MIN_CITED_RATIO 0.35·가지치기(재평가 후 남은 위반 문장 삭제) 수용 — 남는 문장은 모두 직전 평가 통과분이라 허위 게시 위험 없음(QA 판단). 남은 낮음: 근접 중복이 값·부정만 다른 문장 제거, 마커 없는 문장 기계 대조에 섹션 카드 원문 포함, 출처 종류 정규식 오탐(초록·abstract·기사), 프롬프트 50% vs 하한 0.35.
+- 2026-11-21 ai-social-human-voice: 사람 블로그 6편 문체 조사(.agents/handoff/blog-style-research.md) 기반. 1회차 FAIL(문체 프로필↔systemPrompt 서식 지시 충돌 등 7건) → 2회차 PASS(낮음 6건). 결정: 블로그 경로는 문체 프로필이 서식 지시보다 우선, 명령 줄은 원문 한 줄 완전 일치만, curl|bash 공식 설치 명령 노출은 Bryan 확인 사항, gf-coding만 백틱 허용.

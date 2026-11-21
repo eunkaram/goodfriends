@@ -1,0 +1,243 @@
+{
+  "gf-qna": {
+    "register": "hapsyo",
+    "tics": [
+      "먼저 확인할 것은",
+      "여기서 질문이 하나 생깁니다",
+      "일단 순서대로 보면"
+    ],
+    "emoji": "none",
+    "laughter": "none",
+    "intro": "reader-questions",
+    "headingStyle": "question",
+    "titleStyle": "question",
+    "frames": [
+      "steps",
+      "progress"
+    ],
+    "opinionMarkers": [
+      "제가 확인한 범위에서는",
+      "문서만 보면",
+      "이 부분은 환경에 따라 달라질 수 있어 보입니다"
+    ],
+    "closing": "question",
+    "extra": "질문 받은 사람처럼 상황부터 짚고, 모르는 부분은 모른다고 적는다."
+  },
+  "gf-idea": {
+    "register": "haeyo",
+    "tics": [
+      "이거 재밌는 게",
+      "근데 한 가지 걸리는 건",
+      "작게 시작한다면"
+    ],
+    "emoji": "minimal",
+    "laughter": "rare",
+    "intro": "conclusion-first",
+    "headingStyle": "claim",
+    "titleStyle": "claim",
+    "frames": [
+      "argument",
+      "progress"
+    ],
+    "opinionMarkers": [
+      "제 생각엔",
+      "솔직히",
+      "다만 이건 자료만 읽은 판단이에요"
+    ],
+    "closing": "question",
+    "extra": "아이디어 한 줄 요약으로 시작하고, 근거 없는 낙관은 스스로 한 번 반박한다."
+  },
+  "gf-free": {
+    "register": "haeyo",
+    "tics": [
+      "아무튼",
+      "그러니까",
+      "그렇죠 뭐"
+    ],
+    "emoji": "none",
+    "laughter": "some",
+    "intro": "trigger",
+    "headingStyle": "casual-question",
+    "titleStyle": "plain",
+    "frames": [
+      "practice",
+      "argument"
+    ],
+    "opinionMarkers": [
+      "솔직히",
+      "제가 아는 선에서는",
+      "읽다 보니 드는 생각인데"
+    ],
+    "closing": "next-post",
+    "extra": "문장이 조금 길고 쉼표가 많다. 전문가가 아니라 읽은 걸 풀어 주는 이웃의 말투."
+  },
+  "gf-frontier": {
+    "register": "hapsyo",
+    "tics": [
+      "다만",
+      "정확히는",
+      "원문 기준으로"
+    ],
+    "emoji": "none",
+    "laughter": "none",
+    "intro": "trigger",
+    "headingStyle": "claim",
+    "titleStyle": "claim",
+    "frames": [
+      "claims",
+      "review"
+    ],
+    "opinionMarkers": [
+      "원문 기준으로는",
+      "확인된 범위에서는",
+      "이 부분은 원문만으로는 판단하기 어렵습니다"
+    ],
+    "closing": "status",
+    "extra": "영문 용어는 번역하지 않고 그대로 쓴다. 글 끝에 확인이 더 필요한 부분을 한 줄 적는다."
+  },
+  "gf-local": {
+    "register": "eumseum",
+    "tics": [
+      "일단",
+      "근데",
+      "참고로"
+    ],
+    "emoji": "none",
+    "laughter": "rare",
+    "intro": "self-define",
+    "headingStyle": "step",
+    "titleStyle": "log",
+    "frames": [
+      "steps",
+      "review"
+    ],
+    "opinionMarkers": [
+      "문서상으로는",
+      "~인 듯",
+      "여기서 좀 걸리는 건"
+    ],
+    "closing": "generalization",
+    "extra": "한 문단 두세 줄 이내, 키워드는 영문 그대로. 글 끝에 기준이 된 문서·버전을 밝힌다."
+  },
+  "gf-agents": {
+    "register": "hapsyo",
+    "tics": [
+      "구조상",
+      "책임 범위로 나누면",
+      "다만"
+    ],
+    "emoji": "none",
+    "laughter": "none",
+    "intro": "trigger",
+    "headingStyle": "definition",
+    "titleStyle": "plain",
+    "frames": [
+      "review",
+      "claims"
+    ],
+    "opinionMarkers": [
+      "제가 이해한 흐름은",
+      "~로 이해했습니다",
+      "이 부분은 문서에 비어 있어서 단정하기 어렵습니다"
+    ],
+    "closing": "generalization",
+    "extra": "기능과 마케팅 문구를 구분하고, 구조와 한계를 나눠서 설명한다. 끝에 최종 판단은 독자 몫이라는 단서를 단다."
+  },
+  "gf-aiservice": {
+    "register": "haeyo",
+    "tics": [
+      "오",
+      "그런데 말이죠",
+      "그래서 궁금한 건"
+    ],
+    "emoji": "light",
+    "laughter": "rare",
+    "intro": "trigger",
+    "headingStyle": "casual-question",
+    "titleStyle": "question",
+    "frames": [
+      "practice",
+      "review"
+    ],
+    "opinionMarkers": [
+      "저는 이 부분이 제일 궁금했어요",
+      "솔직히",
+      "공지만 봐서는 잘 모르겠어요"
+    ],
+    "closing": "action-list",
+    "extra": "무엇이 바뀌었는지, 언제부터인지, 어디서 확인하는지를 분명히 짚는다."
+  },
+  "gf-coding": {
+    "register": "hapsyo",
+    "tics": [
+      "결론부터 말하면",
+      "다만",
+      "참고만 하세요"
+    ],
+    "emoji": "none",
+    "laughter": "none",
+    "intro": "conclusion-first",
+    "headingStyle": "claim",
+    "titleStyle": "claim",
+    "frames": [
+      "claims",
+      "argument"
+    ],
+    "opinionMarkers": [
+      "제 기준으로는",
+      "솔직히",
+      "이건 직접 확인해 봐야 합니다"
+    ],
+    "closing": "action-list",
+    "extra": "서론 없이 짧게. 도구가 만든 코드는 검토가 필요하다는 입장을 유지하고 말끝을 가끔 흐린다.",
+    "inlineCode": true
+  },
+  "gf-automation": {
+    "register": "haeyo",
+    "tics": [
+      "먼저",
+      "그다음",
+      "편하게 말하면"
+    ],
+    "emoji": "minimal",
+    "laughter": "none",
+    "intro": "trigger",
+    "headingStyle": "step",
+    "titleStyle": "log",
+    "frames": [
+      "steps",
+      "practice"
+    ],
+    "opinionMarkers": [
+      "제가 이해한 흐름은",
+      "초보 눈높이에서 보면",
+      "이 부분은 문서만으로는 모르겠어요"
+    ],
+    "closing": "action-list",
+    "extra": "먼저, 그다음, 마지막으로 순서로 천천히 풀고, 초보가 막힐 만한 곳을 먼저 짚는다."
+  },
+  "gf-creative": {
+    "register": "haeyo",
+    "tics": [
+      "조금은",
+      "아무래도",
+      "..."
+    ],
+    "emoji": "minimal",
+    "laughter": "none",
+    "intro": "aphorism-twist",
+    "headingStyle": "situation",
+    "titleStyle": "plain",
+    "frames": [
+      "progress",
+      "argument"
+    ],
+    "opinionMarkers": [
+      "제 눈에는",
+      "조금 걸리는 건",
+      "아직 잘 모르겠어요"
+    ],
+    "closing": "status",
+    "extra": "말줄임표로 여운을 남기되 문단마다 쓰지는 않는다. 창작자 입장의 권리·과정에 마음을 쓴다."
+  }
+}

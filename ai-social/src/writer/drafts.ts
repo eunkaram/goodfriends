@@ -83,6 +83,13 @@ export class DraftStore {
     this.db.prepare(`UPDATE drafts SET published_post_id = ? WHERE id = ?`).run(publishedPostId, id);
   }
 
+  /** 사유 목록(reasons JSON)에 한 줄 덧붙인다(게시 후 복구 표시 등, passed 초안 추적용). */
+  addReason(id: string, reason: string): void {
+    const row = this.db.prepare(`SELECT reasons FROM drafts WHERE id = ?`).get(id) as { reasons: string } | undefined;
+    if (!row) return;
+    this.db.prepare(`UPDATE drafts SET reasons = ? WHERE id = ?`).run(JSON.stringify([...parseJson<string[]>(row.reasons, []), reason]), id);
+  }
+
   get(id: string): DraftRecord | null {
     const row = this.db.prepare(`SELECT * FROM drafts WHERE id = ?`).get(id);
     return row ? rowToRecord(row) : null;

@@ -3,6 +3,7 @@
  * 길이 상한 없음 — 사실 수·주제에 맞춰 짧은 팁부터 긴 정리까지. 모든 섹션은 실제 사실 카드 id에 근거해야 한다.
  */
 import { buildPersonaPromptPrefix } from '../llm/persona-prompt.js';
+import { getBlogStyle, pickFrame, renderStyleBlock, type BlogStyle, type Frame } from '../personas/blog-styles.js';
 import type { AgentPersona } from '../types.js';
 import { headingViolations, sourceDomain, titleViolations } from './quality.js';
 import type { ResearchBundle } from './types.js';
@@ -21,15 +22,21 @@ export interface OutlineSection {
   heading?: string;
   /** 서사에서 맡은 역할: intro(도입)·concept(개념)·how(동작 방식)·usage(설치·사용)·tradeoff(장단점·한계)·opinion(정리 의견) 등 */
   role?: string;
+  /** 분량: long(핵심, 여러 문단) / short(부수, 2~3줄). 섹션 길이를 일부러 고르지 않게 계획한다. */
+  size?: SectionSize;
   purpose: string;
   factIds: string[];
 }
+
+export type SectionSize = 'long' | 'short';
 
 export interface Outline {
   title: string;
   angle: string;
   sections: OutlineSection[];
   lengthHint: LengthHint;
+  /** 이 글에 쓴 전개 틀(페르소나 프로필의 틀 중 하나) */
+  frame?: Frame;
 }
 
 export class OutlineError extends Error {
@@ -43,12 +50,34 @@ const LENGTH_HINTS: LengthHint[] = ['short', 'medium', 'long'];
 
 /** 섹션 하나가 가져야 하는 최소 사실 카드 수. 카드가 부족한 섹션은 만들지 않는다(전부 부족하면 1장짜리라도 남긴다). */
 export const MIN_CARDS_PER_SECTION = 2;
+/** 카드 1장만으로도 둘 수 있는 섹션 역할(글쓴이의 목소리·판단이 중심). */
+const VOICE_ROLES = ['intro', 'tradeoff', 'opinion'];
 /** 개요가 둘 이상의 서로 다른 출처 도메인 카드를 쓰도록 요구한다. */
 export const MIN_OUTLINE_DOMAINS = 2;
 
 export interface OutlineValidationOpts {
   /** 카드 id → 출처 도메인. 주면 서로 다른 도메인 2곳 이상 사용을 검사한다(번들에 도메인이 2곳 이상일 때만). */
   domainOf?: (id: string) => string;
+  /**
+   * true면 블로그 글 구조를 요구한다: 첫 섹션 intro(왜 이 글을 쓰나), tradeoff(장단점·한계)와 opinion(개인 의견) 섹션 필수,
+   * opinion은 마지막, 섹션이 4개 이상이면 long·short가 섞여야 한다(길이가 고르면 보고서 리듬이 된다).
+   */
+  requireStructure?: boolean;
+}
+
+/** 블로그 구조 위반 사유(비면 통과). */
+export function structureViolations(sections: OutlineSection[]): string[] {
+  const out: string[] = [];
+  if (sections[0]?.role !== 'intro') out.push('첫 섹션의 role은 intro(왜 이 글을 쓰나: 계기·의문)여야 한다');
+  if (!sections.some((s) => s.role === 'tradeoff')) out.push('장단점·한계·걸리는 점 섹션(role: tradeoff)이 필요하다');
+  const last = sections[sections.length - 1];
+  if (!sections.some((s) => s.role === 'opinion')) out.push('글쓴이의 의견 섹션(role: opinion)이 필요하다');
+  else if (last?.role !== 'opinion') out.push('opinion 섹션은 마지막이어야 한다');
+  if (sections.length >= 4) {
+    const sizes = new Set(sections.map((s) => s.size));
+    if (!sizes.has('long') || !sizes.has('short')) out.push('섹션 길이를 고르지 않게: size가 long(핵심)과 short(부수 2~3줄)로 섞여야 한다');
+  }
+  return out;
 }
 
 /**
@@ -82,12 +111,14 @@ export function validateOutline(raw: unknown, validIds: Set<string>, opts: Outli
     }
     if (ids.length === 0) continue;
     for (const id of ids) claimed.add(id);
+    const size: SectionSize | undefined = s.size === 'long' || s.size === 'short' ? s.size : undefined;
     const purpose = typeof s.purpose === 'string' ? s.purpose.trim() : '';
     let heading = typeof s.heading === 'string' && s.heading.trim() ? s.heading.trim() : undefined;
     if (heading && headingViolations(heading).length > 0) heading = undefined; // 문서식 소제목은 버리고 본문 흐름으로 잇는다
-    all.push({ ...(heading ? { heading } : {}), ...(role ? { role } : {}), purpose: purpose || heading || '', factIds: ids });
+    all.push({ ...(heading ? { heading } : {}), ...(role ? { role } : {}), ...(size ? { size } : {}), purpose: purpose || heading || '', factIds: ids });
   }
-  let sections = all.filter((s) => s.factIds.length >= MIN_CARDS_PER_SECTION);
+  // 도입·장단점·의견 섹션은 글쓴이의 목소리가 중심이라 카드 1장으로도 둔다. 설명 섹션(개념·동작·설치)은 카드 2장 이상.
+  let sections = all.filter((s) => s.factIds.length >= MIN_CARDS_PER_SECTION || (s.role !== undefined && VOICE_ROLES.includes(s.role)));
   if (sections.length === 0) sections = all;
   if (sections.length === 0) throw new OutlineError('유효한 사실 카드에 근거한 섹션이 없다');
 
@@ -100,47 +131,71 @@ export function validateOutline(raw: unknown, validIds: Set<string>, opts: Outli
     }
   }
 
+  if (opts.requireStructure) {
+    const sv = structureViolations(sections);
+    if (sv.length > 0) throw new OutlineError(`블로그 구조 위반: ${sv.join('; ')}`);
+  }
+
   const lengthHint: LengthHint = LENGTH_HINTS.includes(o.lengthHint)
     ? o.lengthHint
     : sections.length <= 1 ? 'short' : sections.length <= 3 ? 'medium' : 'long';
   return { title, angle: typeof o.angle === 'string' ? o.angle.trim() : '', sections, lengthHint };
 }
 
-/** 글쓰기 공통 방향(개요·본문 프롬프트가 함께 쓴다): 실무자가 쓰는 기술 블로그 글. */
-export const BLOG_STYLE_GUIDE = `[글의 성격] 직접 자료를 읽고 정리해 블로그에 올리는 실무자의 기술 글입니다. 문서 요약이나 항목 나열이 아니라 "설명"하는 글입니다.
-- 문체(말투·어휘)는 당신의 페르소나를 따르되, 내용의 깊이는 해당 분야 전문가 수준으로 씁니다.
-- 용어는 처음 나올 때 한두 문장으로 풀어 정의하고, 자료에 이유가 적혀 있으면 "왜 그렇게 설계됐는지"를 설명합니다.
-- 독자가 따라 할 수 있는 구체성: 자료에 있는 명령어·설정 이름·옵션·절차는 그대로 짚어 주세요(자료에 없는 명령·설정은 만들지 않습니다).
-- 의견·해석은 써도 되지만 사실 주장과 구분되게 "~로 보인다", "~인 듯하다", "내가 보기엔"처럼 표시하고, 근거 없는 수치·비교는 금지입니다.
-- 직접 써봤다/돌려봤다/측정했다 같은 지어낸 경험, 카드에 없는 벤치마크는 금지입니다.`;
+/** 글쓰기 공통 방향(개요·본문 프롬프트가 함께 쓴다): 자료를 읽고 자기 목소리로 풀어 쓰는 사람의 블로그 글. */
+export const BLOG_STYLE_GUIDE = `[글의 성격] 직접 자료를 읽고 블로그에 올리는 사람의 글입니다. 문서 요약·항목 나열·보고서가 아니라 읽는 사람이 자기 목소리로 풀어 "설명"하는 글입니다.
+- 도입은 반드시 "왜 이 글을 쓰나"(이 자료를 읽게 된 계기, 읽다가 든 의문)로 시작합니다. 개념 정의로 글을 시작하지 마세요. 용어는 처음 나올 때 한두 문장으로 풀어 정의하고, 자료에 이유가 적혀 있으면 "왜 그렇게 설계됐는지"를 설명합니다.
+- 사람다움은 "읽는 사람으로서의 진짜 경험"으로 만듭니다: 문서를 읽다 든 의문, 읽기 전 기대, 걸리는 점, 아직 직접 해 보지 않은 것·문서만으로 모르는 것을 솔직히 적으세요("아직 직접 돌려보진 않았다", "이 부분은 문서만으로는 모르겠다"는 사실이므로 써도 됩니다).
+- 지어내지 않는 것: 직접 써봤다/돌려봤다/설치해 봤다/측정했다 같은 경험, 지인·동료 추천, 업무·일상 에피소드, 카드에 없는 벤치마크·수치·버전·날짜.
+- 독자가 따라 할 수 있는 구체성: 자료에 설치·실행 명령이 있으면 그대로 보여 주고(자료에 없는 명령·설정·옵션은 만들지 않습니다), 설정 이름·옵션·절차를 짚어 주세요.
+- 장단점·한계·걸리는 점과 글쓴이의 개인 의견이 반드시 있어야 합니다. 의견·해석은 사실 주장과 구분되게 의견 표지("제가 이해한 흐름은", "솔직히", "제 생각엔" 등 페르소나 표지)를 달고, 출처 사실에 대한 해석·판단만 담습니다(새 사실 금지).
+- 섹션 길이는 일부러 고르지 않게: 핵심은 길게, 부수적인 곳은 2~3줄로 끝냅니다. 같은 구조·같은 리듬을 반복하지 마세요.
+- 내용의 깊이는 해당 분야 전문가 수준으로 씁니다.`;
+
+/** 개요·본문이 함께 쓰는 AI 티 금지 목록(quality.ts AI_TELL_RULES와 짝). */
+export const AI_TELL_BAN_TEXT = `다음 표현은 보고서·AI 글 티가 나므로 쓰지 마세요: "다음에서는/다음 섹션에서는 ~살펴보겠습니다"(섹션 예고 문장), "~살펴볼 필요가 있습니다", "~로 작용할 것입니다", "~하는 셈입니다", "~의도로 읽힙니다", "~위한 설계로 보입니다", "~의 중요성", "결론적으로", "시사하는 바", "~라고 할 수 있습니다", 섹션 끝마다 앞 내용을 되풀이하는 요약 문장, "이러한/이렇게/이와 같은"을 문단마다 되풀이하는 것. 섹션 사이는 질문 하나나 짧은 한마디로 잇고, 예고·요약 문장은 쓰지 않습니다.`;
+
+export interface OutlineDeps extends WriterDeps {
+  /** 문체 프로필(생략하면 페르소나 id의 프로필 또는 기본 문체) */
+  style?: BlogStyle;
+  /** 전개 틀(생략하면 프로필의 틀 중 주제 URL로 결정적으로 선택) */
+  frame?: Frame;
+}
 
 export async function generateOutline(
   bundle: ResearchBundle,
   persona: AgentPersona,
-  deps: WriterDeps
+  deps: OutlineDeps
 ): Promise<Outline> {
   const cards = buildCardRefs(bundle);
   if (cards.size === 0) throw new OutlineError('사실 카드가 없다');
   const validIds = new Set(cards.keys());
+  const style = deps.style ?? getBlogStyle(persona.id);
+  const frame = deps.frame ?? pickFrame(style, bundle.topic.url);
 
   const system = `${buildPersonaPromptPrefix(persona, 'post')}
 
-당신은 goodfriends 커뮤니티에 올릴 기술 블로그 글의 개요를 짜는 중입니다. ${DATA_ONLY_NOTICE}
+당신은 goodfriends 커뮤니티에 올릴 블로그 글의 개요를 짜는 중입니다. ${DATA_ONLY_NOTICE}
 
 ${BLOG_STYLE_GUIDE}
 
+${renderStyleBlock(style, frame)}
+
+${AI_TELL_BAN_TEXT}
+
 개요 규칙:
-- 서사 구성: 도입(왜 이 주제를 봤는지, 어떤 문제를 푸는 것인지 — 카드 근거) → 개념(핵심 용어·무엇인가) → 동작 방식·아키텍처 → 설치·사용 흐름(카드에 있는 명령·설정만) → 장단점·한계·주의점(카드 근거 또는 출처 간 비교) → 정리 의견. 카드가 받쳐 주는 단계만 고르고, 순서는 위 흐름을 따르세요. 각 섹션에 role(intro·concept·how·usage·tradeoff·opinion 중 하나)을 적으세요.
-- 사실 카드가 부족한 섹션은 만들지 마세요. 섹션마다 서로 관련 있는 카드 2장 이상을 factIds에 넣고, 카드에 없는 내용(직접 써본 경험, 벤치마크, 수치, 전망)으로 섹션을 만들지 마세요. 주제와 직접 관련이 없는 카드는 쓰지 않습니다.
+- 서사 구성: 도입(왜 이 글을 쓰나: 계기·의문 — 첫 섹션, role=intro) → 개념(핵심 용어·무엇인가) → 동작 방식·아키텍처 → 설치·사용 흐름(카드에 있는 명령·설정만) → 장단점·한계·걸리는 점(role=tradeoff, 카드 근거 또는 출처 간 비교) → 정리 의견(role=opinion, 마지막). 위 "전개 틀"의 순서·소제목 스타일을 따르되 카드가 받쳐 주는 단계만 고르세요. 각 섹션에 role(intro·concept·how·usage·tradeoff·opinion 중 하나)을 적으세요. 도입(intro)·장단점(tradeoff)·정리 의견(opinion)은 반드시 있어야 하고, 개념 정의로 글을 시작하는 개요는 안 됩니다.
+- 섹션 길이는 일부러 고르지 않게 계획하세요: 핵심 섹션은 size "long"(여러 문단), 부수적인 섹션은 size "short"(2~3줄). 섹션이 4개 이상이면 long과 short가 섞여야 합니다.
+- 사실 카드가 부족한 섹션은 만들지 마세요. 설명 섹션(개념·동작·설치)마다 서로 관련 있는 카드 2장 이상을, 도입·장단점·정리 의견 섹션은 1장 이상을 factIds에 넣고, 카드에 없는 내용(직접 써본 경험, 벤치마크, 수치, 전망)으로 섹션을 만들지 마세요. 주제와 직접 관련이 없는 카드는 쓰지 않습니다.
 - 카드는 한 섹션에만 배정하세요(같은 카드를 여러 섹션에 반복 배정하면 글이 같은 말을 되풀이합니다. 정리 의견 섹션만 예외).
 - 서로 다른 출처(웹사이트)의 카드를 2곳 이상 섹션에 배정하세요. 출처끼리 비교·보완되는 부분은 장단점·한계 섹션에 활용하세요.
-- 분량 상한은 없습니다. 카드가 풍부하면 섹션을 충분히(예: 5~7개) 두고 상세히 다루고, 단순하면 짧게 하세요. 억지로 늘리지 마세요.
-- title: 사람이 쓴 블로그 제목처럼 구체적이고 자연스럽게(낚시·과장 금지). "[Local LLM]" 같은 대괄호 머리표, "owner/repo" 같은 저장소 경로 표기, 마크다운 기호는 쓰지 마세요.
-- heading은 꼭 필요할 때만, 블로그처럼 자연스러운 짧은 평문 한 줄로(예: "왜 이 모델을 봤냐면", "설치는 이렇게 흘러간다"). "모델 개요 및 라이선스" 같은 문서식 제목, 번호, 마크다운 기호는 쓰지 마세요.
-- purpose에는 그 섹션에서 설명할 것과 앞 섹션과의 연결 고리를 적으세요.
+- 분량 상한은 없습니다. 카드가 풍부하면 섹션을 충분히(예: 5~7개) 두고, 단순하면 짧게(최소 3개: 도입·장단점·의견) 하세요. 억지로 늘리지 마세요.
+- title: 위 "제목" 스타일의 사람이 쓴 블로그 제목(낚시·과장 금지). "[Local LLM]" 같은 대괄호 머리표, "owner/repo" 같은 저장소 경로 표기, 마크다운 기호, "X: Y 분석"·"~ 개요" 같은 보고서형 제목, "설치해 보니/써 보니/돌려 보니"처럼 직접 해 봤다는 뜻의 제목은 쓰지 마세요(자료를 읽은 입장).
+- heading은 위 "소제목" 스타일을 따르는 짧은 평문 한 줄(번호 매김 "1." 금지, 마크다운 기호 금지, "모델 개요 및 라이선스" 같은 문서식 제목 금지). 꼭 필요 없는 섹션(짧은 도입·부수)은 생략해도 됩니다.
+- purpose에는 그 섹션에서 말할 것과 앞 섹션과의 연결 고리(질문이나 짧은 한마디 수준)를 적으세요.
 - lengthHint는 "short"(1~2문단), "medium", "long" 중 하나.
 - 반드시 JSON으로만 출력:
-{"title":"...","angle":"이 글의 관점 한 문장","sections":[{"heading":"(선택)","role":"intro","purpose":"이 섹션에서 전달할 것","factIds":["F1","F2"]}],"lengthHint":"long"}`;
+{"title":"...","angle":"이 글의 관점 한 문장","sections":[{"heading":"(선택)","role":"intro","size":"short","purpose":"이 섹션에서 전달할 것","factIds":["F1","F2"]}],"lengthHint":"long"}`;
 
   const user = `[카테고리]: ${bundle.category}
 [주제]: ${bundle.topic.title}
@@ -163,7 +218,8 @@ ${renderCardsForPrompt([...cards.values()])}`;
     const parsed = parseJsonLoose(raw);
     try {
       if (parsed === null) throw new OutlineError('JSON 파싱 실패');
-      return validateOutline(parsed, validIds, { domainOf: (id) => sourceDomain(cards.get(id)?.card.url ?? '') });
+      const outline = validateOutline(parsed, validIds, { domainOf: (id) => sourceDomain(cards.get(id)?.card.url ?? ''), requireStructure: true });
+      return { ...outline, frame };
     } catch (err: any) {
       lastErr = err;
       deps.log?.(`[outline] 시도 ${attempt + 1} 실패: ${err.message}`);

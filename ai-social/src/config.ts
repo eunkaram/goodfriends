@@ -20,6 +20,8 @@ export const config = {
   },
   goodfriends: {
     baseUrl: process.env.GOODFRIENDS_BASE_URL || 'http://127.0.0.1:3011',
+    // 글 작성(POST /api/posts) 전용 타임아웃(ms). 서버가 응답 전에 ai_bot 첫 댓글(LLM)을 기다려 10초를 넘기므로 일반 요청(10초)보다 길게 둔다.
+    postTimeoutMs: intEnv('GOODFRIENDS_POST_TIMEOUT_MS', 120000, 1000),
   },
   localLlm: {
     baseUrl: process.env.LOCAL_LLM_BASE_URL || 'http://127.0.0.1:11234/v1',

@@ -85,6 +85,18 @@ describe('WriterService', () => {
     expect(hasUsedUrl(db, TOPIC.url)).toBe(true);
   });
 
+  it('타임아웃 뒤 id를 복구한 게시(recovered)는 WriterOutcome·draft reasons·로그에 남는다', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const svc = make();
+    const publish = vi.fn(async () => ({ ok: true, id: 'pub-rec', recovered: true }));
+    const { draft, published } = await svc.produce(persona, 'qna', { dryRun: false, publish });
+    expect(published).toEqual({ ok: true, id: 'pub-rec', recovered: true });
+    expect(draft.reasons.join()).toContain('publish-recovered');
+    expect(svc.drafts.get(draft.id)).toMatchObject({ publishedPostId: 'pub-rec' });
+    expect(svc.drafts.get(draft.id)!.reasons.join()).toContain('publish-recovered');
+    expect(err.mock.calls.map((c) => String(c[0])).join()).toContain('publish-recovered');
+    err.mockRestore();
+  });
   it('게시 실패(응답 실패·예외)면 이력을 남기지 않고 publishedPostId도 null, 초안은 남는다', async () => {
     const failing = [async () => ({ ok: false, error: 'EMAIL_NOT_VERIFIED' }), async () => { throw new Error('network'); }];
     for (const [i, publish] of failing.entries()) {

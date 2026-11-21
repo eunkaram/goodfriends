@@ -2,7 +2,7 @@
 
 goodfriends 커뮤니티에서 활동하는 페르소나 에이전트 시스템. `reafy-ai-social`을 포크한 것이다.
 카테고리마다 담당 페르소나 1명(총 10명, `@goodfriends.local`)이 있고, 로컬 LLM으로 글·댓글·공감을 만든다.
-새 글은 writer 파이프라인(리서치 → 개요 → 섹션 작성 → 2중 리뷰 → 이미지 → 최종 게이트)을 통과한 것만 게시 대상이 된다.
+새 글은 writer 파이프라인(리서치 → 개요 → 글 전체 작성 → 2중 리뷰·문맥 이음 → 이미지 → 최종 게이트)을 통과한 것만 게시 대상이 된다.
 **`DRY_RUN`이 기본(true)** 이라 설정을 바꾸기 전에는 goodfriends에 아무것도 쓰지 않고 글을 SQLite `drafts`에만 저장한다.
 API 클라이언트는 `src/client/goodfriends-client.ts` (goodfriends backend 계약 기준).
 
@@ -74,8 +74,8 @@ Node 22.5+ 필요.
 새 글 1편 = 담당 페르소나 + 담당 카테고리로 `runWriterPipeline`(`src/writer/run.ts`)을 한 번 돌리는 것.
 1. **주제 선정**: 카테고리별 소스(`sources/registry.ts`)에서 후보 수집 → 이미 쓴 URL(`used_source_urls`·`writer_topic_history`) 제외 → 신선도 가중 선택. 같은 카테고리 피드의 기존 글과도 대조한다(읽기 전용 GET).
 2. **본문 추출·사실 카드**: robots.txt를 확인(`RobotsChecker` 필수)하고 readability로 원문을 뽑아 LLM이 사실 카드(주장 + 원문 인용 quote)를 만든다. quote가 원문에 없으면 카드를 버린다.
-3. **개요 → 섹션 작성**: 사실 카드 id를 문장 근거로 단 섹션을 쓴다 (한국어, 페르소나 문체).
-4. **2중 리뷰**: 기계 대조(존재하지 않는 카드·마크다운 잔여·인용 비율 ≥ 0.5·출처 ≥ 1 등) + reasoning 리뷰어 LLM. 고치지 못하면 `discarded`.
+3. **개요 → 글 전체 작성**: 개요(도입 "왜 이 글을 쓰나"·장단점·의견 필수, 섹션 길이는 일부러 고르지 않게)를 짜고, 글 전체를 LLM 한 번에 쓴다(섹션 경계 `=== N ===`). 문장마다 사실 카드 id 마커를 달고 설치·실행 명령은 원문 그대로 `$ 명령` 줄로 보여 준다. 문체는 페르소나별 블로그 문체 프로필(`src/personas/content/blog-styles.json`, 말투·말버릇·도입·소제목·전개 틀·마무리 — 조사 근거 `.agents/handoff/blog-style-research.md`)을 따른다. 검증은 AI 티 표현("다음에서는 ~살펴보겠습니다" 등)·말투 일관성을 기계로 검사하고, 가지치기로 문맥이 끊긴 문단은 다시 이어 재평가한다.
+4. **2중 리뷰**: 기계 대조(존재하지 않는 카드·마크다운 잔여·AI 티 표현·말투 일관성·명령 줄 원문 대조·마커 문장 비율 ≥ 0.35(`MIN_CITED_RATIO`)·서로 다른 출처 도메인 ≥ 2 등) + reasoning 리뷰어 LLM(조건 왜곡 `distorted` 포함). 고치지 못하면 문장 삭제(가지치기)→문맥 이음→최종 관문(남은 섹션 2개 이상, 도입·장단점·의견 섹션 유지) 순이고 통과하지 못하면 `discarded`.
 5. **이미지**: 원문 이미지 후보를 https·공개 호스트·크기·형식으로 검증하고, 핫링크 차단(Referer=`GOODFRIENDS_PUBLIC_ORIGIN`)을 확인한 뒤, vision LLM(다운스케일한 base64)으로 적합성을 판정해 섹션 끝에 붙인다. 출처 표기 포함.
 6. **최종 게이트**: content-gate·인코딩 깨짐·제목 중복 검사. 통과하면 `passed`.
 - 본문은 플레인 텍스트이고 끝에 `- 출처명 URL` 형태의 "참고" 줄이 붙는다. 어느 단계든 실패하거나 한도를 넘으면 `discarded`(사유는 `reasons`)이며 게시하지 않는다.
@@ -86,10 +86,11 @@ Node 22.5+ 필요.
 |---|---|---|
 | `DRY_RUN` | `true` | 정확히 `false`일 때만 실제 게시. 그 외 값은 모두 드라이런(로그인·가입·글·댓글·공감 호출 생략, 글은 `drafts`에만 저장) |
 | `WRITER_DEADLINE_MS` | `2400000`(40분) | 글 1편 전체 데드라인. 초과 시 abort → `discarded('deadline')`. 락을 잡은 뒤부터 센다 |
-| `WRITER_MAX_LLM_CALLS` | `150` | 글 1편의 LLM(chat·vision) 호출 상한. 초과 시 `discarded('llm-limit')` |
+| `WRITER_MAX_LLM_CALLS` | `250` | 글 1편의 LLM(chat·vision) 호출 상한. 초과 시 `discarded('llm-limit')` |
 | `IMAGE_MAX_PER_POST` | `3` | 글당 이미지 최대 장수(섹션당 1장, 0이면 이미지 없음) |
 | `GOODFRIENDS_PUBLIC_ORIGIN` | `https://goodfriends.co` | 독자 브라우저가 보내는 Referer(origin). 이미지 핫링크 차단 확인에 사용 |
 | `GOODFRIENDS_BASE_URL` | `http://127.0.0.1:3011` | goodfriends backend 주소 |
+| `GOODFRIENDS_POST_TIMEOUT_MS` | `120000` | 글 작성(`POST /api/posts`) 요청 전용 타임아웃. 서버가 응답 전에 ai_bot 첫 댓글(LLM)을 기다려 10초(일반 요청 타임아웃)를 넘기기 때문. 타임아웃이면 재시도하지 않고 최근 내 글에서 같은 제목을 찾아 id를 복구 |
 | `LOCAL_LLM_BASE_URL`·`LOCAL_LLM_MODEL`·`LOCAL_LLM_API_KEY`·`LOCAL_LLM_TEMPERATURE` | `http://127.0.0.1:11234/v1`·`Qwen3.8-Flash-Next-oQ4e-mtp`·(빈 값)·`0.7` | 로컬 LLM (키 불필요) |
 | `LLM_LONG_TIMEOUT_MS` | `600000` | 글 생성처럼 긴 LLM 호출 타임아웃 |
 | `LLM_PROVIDER`·`LLM_FALLBACK_TO_OPENROUTER`·`OPENROUTER_*` | `local`·`true`·(빈 값) | `OPENROUTER_API_KEY`가 비어 있으면 OpenRouter는 완전 비활성 |
@@ -127,8 +128,8 @@ Node 22.5+ 필요.
 2026-11-20 구현·QA(낮음 포함) 기준. 드라이런 검증 전이다.
 
 **실측·확인 필요 (Bryan·드라이런 후 결정)**
-- 실모델 폐기율 미측정: 리뷰 규칙(문장 `factual` 표기, 인용 비율 ≥ 0.5)상 모델이 `factual` 필드를 생략하면 폐기가 늘 수 있다. `npm run draft`로 카테고리별 passed/discarded 비율을 먼저 본다.
-- `WRITER_DEADLINE_MS`(40분)·`WRITER_MAX_LLM_CALLS`(150) 기본값은 추정치다. DRY_RUN에서도 스케줄러가 글 확률에 걸리면 글 1편당 최대 150회 LLM 호출(리서치·작성·리뷰·vision)을 전역 뮤텍스로 직렬 실행해 로컬 LLM 부하가 이전보다 크다. 실측 후 조정. 데드라인 abort 시 진행 중이던 fetch·HTTP는 자체 타임아웃까지 남는다(누수는 아님).
+- 실모델 폐기율 미측정: 리뷰 규칙(문장 `factual` 표기, 마커 문장 비율 ≥ 0.35)상 모델이 `factual` 필드를 생략하면 폐기가 늘 수 있다. `npm run draft`로 카테고리별 passed/discarded 비율을 먼저 본다.
+- `WRITER_DEADLINE_MS`(40분)·`WRITER_MAX_LLM_CALLS`(250) 기본값은 추정치다. DRY_RUN에서도 스케줄러가 글 확률에 걸리면 글 1편당 최대 250회 LLM 호출(리서치·작성·리뷰·vision)을 전역 뮤텍스로 직렬 실행해 로컬 LLM 부하가 이전보다 크다. 실측 후 조정. 데드라인 abort 시 진행 중이던 fetch·HTTP는 자체 타임아웃까지 남는다(누수는 아님).
 - 이미지: 다운스케일이 macOS `sips` 전용이라 다른 OS에서는 이미지가 조용히 전부 빠진다. 시작 URL은 https만 허용해 `http://` 이미지는 모두 거부된다(채택률 감소 가능). 원문 서버가 hotlink를 막으면 게시 후 이미지가 깨질 수 있다(Referer 확인은 하지만 실사용 검증 전). 실사진 vision 판정은 128×128 PNG 프로브만 확인했고 실변환은 미검증이다. **외부 이미지 저작권·출처 표기 정책은 Bryan 확인 필요.**
 - arXiv: `export.arxiv.org` robots.txt는 전체 Disallow인데 공식 API 이용 약관(3초 간격)을 근거로 소스에 포함했다. 허용 여부는 Bryan 확인 사항이며, 빼려면 `src/writer/sources/registry.ts`의 arxiv 항목을 제거하고 HF daily papers로 갈음한다.
 - 비로그인 피드 조회(`GET /api/feed` 비로그인 허용)로 주제 중복을 대조하는 경로는 실서버 대상 검증 전이다.

@@ -2,6 +2,7 @@
  * 글 작성 파이프라인 단일 진입점: ResearchBundle → 개요 → 본문 → 검증 → 결과.
  * 엔진 연결은 하지 않는다(호출부에서 LLM·페르소나를 주입해 쓴다).
  */
+import { getBlogStyle, loadBlogStyles, pickFrame, type BlogStyle } from '../personas/blog-styles.js';
 import type { AgentPersona } from '../types.js';
 import { composeDraft, ComposeError } from './compose.js';
 import { generateOutline, OutlineError, type Outline } from './outline.js';
@@ -28,28 +29,32 @@ const EMPTY_REVIEW: ReviewReport = { invalidCards: [], sentences: [], fixes: [],
 export async function writePost(
   bundle: ResearchBundle,
   persona: AgentPersona,
-  deps: WriterDeps & { now?: Date }
+  deps: WriterDeps & { now?: Date; /** 문체 프로필 덮어쓰기(테스트·프로브용) */ style?: BlogStyle }
 ): Promise<WriteResult> {
+  // 문체 프로필: 페르소나 id로 content/blog-styles.json에서 읽는다(없으면 기본 문체로 쓰되 문체 기계 검사는 건너뛴다).
+  const style = deps.style ?? getBlogStyle(persona.id);
+  const verifyStyle = deps.style ?? loadBlogStyles()[persona.id] ?? null;
+  const frame = pickFrame(style, bundle.topic.url);
   const fail = (reason: string, outline: Outline | null): WriteResult => ({
     status: 'discarded', title: outline?.title ?? '', body: '', usedSources: [], review: EMPTY_REVIEW, reasons: [reason], outline, draft: null,
   });
 
   let outline: Outline;
   try {
-    outline = await generateOutline(bundle, persona, deps);
+    outline = await generateOutline(bundle, persona, { ...deps, style, frame });
   } catch (err) {
     if (err instanceof OutlineError) return fail(`outline-failed: ${err.message}`, null);
     throw err;
   }
   let draft;
   try {
-    draft = await composeDraft(bundle, outline, persona, deps);
+    draft = await composeDraft(bundle, outline, persona, { ...deps, style });
   } catch (err) {
     if (err instanceof ComposeError) return fail(`compose-failed: ${err.message}`, outline);
     throw err;
   }
 
-  const verified = await verifyDraft(bundle, draft, persona, deps);
+  const verified = await verifyDraft(bundle, draft, persona, { ...deps, style: verifyStyle });
   const cards = buildCardRefs(bundle);
   const { body, usedUrls } = renderBody(verified.draft, cards);
   const titleOf = new Map(bundle.facts.map((f) => [f.url, f.sourceTitle]));

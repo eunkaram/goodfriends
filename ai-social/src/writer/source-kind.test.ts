@@ -56,3 +56,22 @@ describe('sourceKindViolations (출처 종류 표현 대조)', () => {
     expect(findSourceKindMentions('기사에서는').map((m) => m.kind)).toEqual(['news']);
   });
 });
+
+describe('출처 종류 표현 오탐 가드(QA 낮음 #4)', () => {
+  it('초록색·abstract class·엔지니어 "기사"는 출처 종류 지칭이 아니다', () => {
+    for (const t of ['배경이 초록색인 화면이 인상적이다.', '초록빛 로고를 쓴다.', 'abstract class를 상속해 구현한다.', 'an abstract method is required', '현업 기사들이 자주 쓰는 방법이다.', '엔지니어 기사님이 설치한다.']) {
+      expect(findSourceKindMentions(t), t).toEqual([]);
+    }
+  });
+  it('실제 출처 지칭은 그대로 잡는다(논문 초록, abstract, 뉴스 기사)', () => {
+    expect(findSourceKindMentions('논문 초록에 따르면 그렇다.').map((m) => m.kind)).toContain('paper');
+    expect(findSourceKindMentions('abstract를 보면 한계가 적혀 있다.').map((m) => m.kind)).toEqual(['paper']);
+    expect(findSourceKindMentions('초록에는 방법이 적혀 있다.').map((m) => m.kind)).toEqual(['paper']);
+    expect(findSourceKindMentions('뉴스 기사에 따르면 출시됐다.').map((m) => m.kind)).toEqual(['news']);
+    expect(findSourceKindMentions('기사에 따르면 그렇다.').map((m) => m.kind)).toEqual(['news']);
+    expect(findSourceKindMentions('관련 기사를 읽었다.').map((m) => m.kind)).toEqual(['news']);
+  });
+  it('오탐 표현이 들어 있어도 출처 종류 불일치 위반이 되지 않는다', () => {
+    expect(sourceKindViolations('abstract class와 초록색 UI가 나온다.', [...buildCardRefs(makeBundle()).values()].slice(0, 1))).toEqual([]);
+  });
+});

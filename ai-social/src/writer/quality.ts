@@ -32,7 +32,25 @@ export function titleViolations(title: string): string[] {
   if (repo) out.push(`제목에 저장소 경로(${repo}) 금지 — 사람이 쓴 블로그 제목처럼`);
   if (/^#{1,6}\s|\*\*|`/.test(t)) out.push('제목에 마크다운 기호 금지');
   if (t.length > 80) out.push('제목이 너무 길다(80자 이하)');
+  if (hasExperienceClaim(t)) out.push('제목에 직접 해 봤다는 뜻의 표현("설치해 보니" 등) 금지 — 자료를 읽은 입장');
+  if (isReportTitle(t)) out.push('보고서형 제목("X: Y 분석", "~ 개요" 등) 금지 — 사람이 쓴 블로그 제목처럼');
   return out;
+}
+
+/** 보고서 명사로 끝나는 제목어. */
+const REPORT_NOUN = '(?:분석|고찰|개요|연구|평가|리뷰|소개|정리|가이드|심층\\s*분석|종합\\s*분석|총정리|해설)';
+const REPORT_TITLE_RES = [
+  new RegExp(`^[^:：]{2,}[:：]\\s*.+\\s${REPORT_NOUN}$`), // "X: Y 분석"
+  /^[^:：]{2,}[:：]\s*.+(?:분석|고찰|개요|연구)$/, // "X: Y분석"
+  /(?:^|\s)(?:에\s*대한\s*)?(?:분석|고찰|개요)$/, // "… 분석", "… 개요"
+  /(?:에\s*대한|에\s*관한)\s*(?:분석|고찰|연구|소개)/,
+  /\s및\s[^\s]+\s(?:분석|고찰|개요)$/,
+];
+
+/** "X: Y 분석"처럼 보고서 제목으로 읽히는지. */
+export function isReportTitle(title: string): boolean {
+  const t = title.trim();
+  return REPORT_TITLE_RES.some((re) => re.test(t));
 }
 
 /** 소제목 위반 사유: 머리표·마크다운·번호 매김·너무 긴 줄(문서식 소제목 방지). */
@@ -74,6 +92,26 @@ export function polishSentenceText(s: string): string {
 
 // ── 근접 중복 ───────────────────────────────────────────────────────
 
+/** 숫자 토큰(천단위 쉼표 제거, 소수점 유지). */
+export function numberTokens(s: string): string[] {
+  return [...s.normalize('NFKC').matchAll(/\d+(?:[.,]\d+)*/g)].map((m) => m[0].replace(/,(?=\d{3}(?!\d))/g, '')).sort();
+}
+
+const NEGATION_RE = /않|못(?=[하한할했되합해])|없|아니|아닌|불가|금지|비활성|\bnot\b|\bno\b|n't|\bnever\b|\bcannot\b|\bwithout\b/i;
+
+/** 두 문장의 숫자 토큰 집합이나 부정 표지 유무가 다르면 true(= 같은 문형이어도 서로 다른 주장). */
+export function claimsDiffer(a: string, b: string): boolean {
+  const na = numberTokens(a);
+  const nb = numberTokens(b);
+  if (na.length !== nb.length || na.some((v, i) => v !== nb[i])) return true;
+  return hasNegation(a) !== hasNegation(b);
+}
+
+/** 조건절의 부정("~할 수 없는 경우")은 주장의 부정이 아니라 조건이라 제외하고 부정 표지를 찾는다. */
+function hasNegation(s: string): boolean {
+  return NEGATION_RE.test(s.replace(/(?:수\s?없|하지\s?않|하지\s?못하|못하|않)[는을]?\s?(?:경우|때|상황|환경)/g, ''));
+}
+
 function normForSim(s: string): string {
   return s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 }
@@ -114,6 +152,7 @@ export function isNearDuplicate(a: string, b: string, threshold = NEAR_DUPLICATE
   const na = normForSim(a);
   const nb = normForSim(b);
   if (na.length < MIN_DUP_CHARS || nb.length < MIN_DUP_CHARS) return na === nb && na.length > 0;
+  if (claimsDiffer(a, b)) return false; // 숫자·부정만 다른 문장은 다른 주장이다(같은 문형이라도 중복 아님)
   if (sentenceSimilarity(a, b) >= threshold) return true;
   const [short, long] = na.length <= nb.length ? [na, nb] : [nb, na];
   return short.length >= 20 && long.includes(short);
@@ -122,6 +161,8 @@ export function isNearDuplicate(a: string, b: string, threshold = NEAR_DUPLICATE
 export interface PolishReport {
   /** 근접 중복으로 제거된 문장 */
   removedDuplicates: { removed: string; keptSimilarTo: string }[];
+  /** 같은 섹션·같은 카드의 의미 중복을 하나로 합친 기록(합쳐져 사라진 문장) */
+  mergedDuplicates: { removed: string; keptSimilarTo: string }[];
   /** 공백·구두점·마침표가 보정된 문장 수 */
   tidied: number;
 }
@@ -132,7 +173,7 @@ export interface PolishReport {
  */
 export function polishDraft(input: Draft): { draft: Draft; report: PolishReport } {
   const draft: Draft = JSON.parse(JSON.stringify(input));
-  const report: PolishReport = { removedDuplicates: [], tidied: 0 };
+  const report: PolishReport = { removedDuplicates: [], mergedDuplicates: [], tidied: 0 };
   const kept: DraftSentence[] = [];
 
   for (const sec of draft.sections) {
@@ -140,6 +181,7 @@ export function polishDraft(input: Draft): { draft: Draft; report: PolishReport 
     for (const para of sec.paragraphs) {
       for (let i = 0; i < para.length; i++) {
         const s = para[i];
+        if (s.code) continue; // 명령 줄은 글자 그대로 둔다
         const t = polishSentenceText(s.text);
         if (t !== s.text) report.tidied++;
         s.text = t;
@@ -151,7 +193,17 @@ export function polishDraft(input: Draft): { draft: Draft; report: PolishReport 
     sec.paragraphs = sec.paragraphs.map((para) => {
       const out: DraftSentence[] = [];
       for (const s of para) {
-        const dup = kept.find((k) => isNearDuplicate(k.text, s.text));
+        if (s.code) {
+          const same = kept.find((k) => k.code && k.text === s.text);
+          if (same) {
+            report.removedDuplicates.push({ removed: s.text, keptSimilarTo: same.text });
+            continue;
+          }
+          kept.push(s);
+          out.push(s);
+          continue;
+        }
+        const dup = kept.find((k) => !k.code && isNearDuplicate(k.text, s.text));
         if (dup) {
           for (const id of s.cardIds) if (!dup.cardIds.includes(id)) dup.cardIds.push(id);
           report.removedDuplicates.push({ removed: s.text, keptSimilarTo: dup.text });
@@ -163,10 +215,114 @@ export function polishDraft(input: Draft): { draft: Draft; report: PolishReport 
       return out;
     });
   }
+  for (const sec of draft.sections) report.mergedDuplicates.push(...mergeSemanticDuplicates(sec));
   draft.sections = draft.sections
     .map((sec) => ({ ...sec, paragraphs: sec.paragraphs.filter((p) => p.length > 0) }))
     .filter((sec) => sec.paragraphs.length > 0);
   return { draft, report };
+}
+
+// ── 의미 중복(같은 카드·같은 섹션) ──────────────────────────────────
+
+/** 문자 바이그램 포함도: 짧은 쪽 바이그램이 긴 쪽에 얼마나 들어 있나(0~1). */
+export function bigramContainment(a: string, b: string): number {
+  const ba = bigramCounts(normForSim(a));
+  const bb = bigramCounts(normForSim(b));
+  let sa = 0;
+  let sb = 0;
+  for (const v of ba.values()) sa += v;
+  for (const v of bb.values()) sb += v;
+  const small = sa <= sb ? sa : sb;
+  if (small === 0) return 0;
+  let inter = 0;
+  for (const [g, v] of ba) inter += Math.min(v, bb.get(g) ?? 0);
+  return inter / small;
+}
+
+/**
+ * 같은 섹션 안에서 같은 사실 카드를 근거로 한 두 문장이 내용이 겹치는 것으로 볼 임계값.
+ * 문자 n-gram만으로는 "같은 문형에 낱말만 다른" 문장과 "같은 말을 되풀이한" 문장이 구분되지 않아
+ * (1) 짧은 문장이 긴 문장에 거의 통째로 들어 있거나(포함도), (2) 섹션 안에서 흔하지 않은 어간(한글 앞 2글자)을 3개 이상 공유할 때만 본다.
+ */
+export const SEMANTIC_CONTAINMENT_STRICT = 0.75;
+export const SEMANTIC_STEM_SHARED = 3; // 공유 어간 수
+export const SEMANTIC_STEM_RATIO = 0.3; // 짧은 문장 어간 대비 공유 비율
+/** 섹션 문장의 이 비율 이상(문장 4개 이상일 때)에 나오는 어간은 문형 어휘라 공유로 세지 않는다. */
+export const SEMANTIC_COMMON_STEM_RATIO = 0.4;
+
+/** "README에 따르면", "(daemon)" 같은 출처 표지·괄호 보충을 걷어낸 핵심 문장(중복 비교용). */
+export function coreText(s: string): string {
+  return s
+    .replace(/\([^)]*\)/g, '')
+    .replace(/^[^,.]{0,24}?(?:에\s?따르면|에서는|에서도|를\s?보면|을\s?보면|기준으로는?)[,\s]+/, '')
+    .trim();
+}
+
+export function stemSet(s: string): Set<string> {
+  return new Set(
+    s
+      .normalize('NFKC')
+      .toLowerCase()
+      .split(/[^\p{L}\p{N}]+/u)
+      .filter((t) => t.length >= 2)
+      .map((t) => (/[가-힣]/.test(t) ? t.slice(0, 2) : t))
+  );
+}
+
+/** 문장 묶음에서 너무 흔한 어간(문형 어휘). 문장이 4개 미만이면 빈 집합. */
+export function commonStems(sentences: string[]): Set<string> {
+  const out = new Set<string>();
+  if (sentences.length < 4) return out;
+  const df = new Map<string, number>();
+  for (const t of sentences) for (const st of stemSet(coreText(t))) df.set(st, (df.get(st) ?? 0) + 1);
+  for (const [st, n] of df) if (n / sentences.length >= SEMANTIC_COMMON_STEM_RATIO) out.add(st);
+  return out;
+}
+
+/** 의미 중복 여부: 근거 카드가 겹치고(둘 다 마커 있음), 내용이 겹치며, 숫자·부정이 같을 때만. common = 섹션의 흔한 어간(공유로 세지 않음). */
+export function isSemanticDuplicate(a: DraftSentence, b: DraftSentence, common: Set<string> = new Set()): boolean {
+  if (a.code || b.code) return false;
+  if (a.cardIds.length === 0 || b.cardIds.length === 0 || !a.cardIds.some((id) => b.cardIds.includes(id))) return false;
+  if (claimsDiffer(a.text, b.text)) return false;
+  const ca = coreText(a.text);
+  const cb = coreText(b.text);
+  if (normForSim(ca).length < MIN_DUP_CHARS || normForSim(cb).length < MIN_DUP_CHARS) return false;
+  if (bigramContainment(ca, cb) >= SEMANTIC_CONTAINMENT_STRICT && sentenceSimilarity(ca, cb) >= 0.4) return true;
+  const sa = [...stemSet(ca)].filter((t) => !common.has(t));
+  const sb = new Set([...stemSet(cb)].filter((t) => !common.has(t)));
+  const shared = sa.filter((t) => sb.has(t)).length;
+  return shared >= SEMANTIC_STEM_SHARED && shared / Math.min(sa.length, sb.size) >= SEMANTIC_STEM_RATIO;
+}
+
+/**
+ * 한 섹션 안의 의미 중복 문장을 하나로 합친다(제자리 수정): 더 긴(정보가 많은) 문장을 앞선 위치에 남기고
+ * 근거 카드를 합치며 다른 문장은 지운다. 새 문장을 만들지 않는다. 합친 기록을 돌려준다.
+ */
+export function mergeSemanticDuplicates(sec: { paragraphs: DraftSentence[][] }): { removed: string; keptSimilarTo: string }[] {
+  const log: { removed: string; keptSimilarTo: string }[] = [];
+  const flat: { para: DraftSentence[]; s: DraftSentence }[] = sec.paragraphs.flatMap((para) => para.map((s) => ({ para, s })));
+  const dead = new Set<DraftSentence>();
+  const common = commonStems(flat.map((x) => x.s.text));
+  for (let i = 0; i < flat.length; i++) {
+    if (dead.has(flat[i].s)) continue;
+    for (let j = i + 1; j < flat.length; j++) {
+      if (dead.has(flat[j].s)) continue;
+      const a = flat[i].s;
+      const b = flat[j].s;
+      if (!isSemanticDuplicate(a, b, common)) continue;
+      for (const id of b.cardIds) if (!a.cardIds.includes(id)) a.cardIds.push(id);
+      const keepB = normForSim(b.text).length > normForSim(a.text).length;
+      log.push({ removed: keepB ? a.text : b.text, keptSimilarTo: keepB ? b.text : a.text });
+      if (keepB) a.text = b.text;
+      dead.add(b);
+    }
+  }
+  if (dead.size > 0) {
+    for (const para of sec.paragraphs) {
+      for (let i = para.length - 1; i >= 0; i--) if (dead.has(para[i])) para.splice(i, 1);
+    }
+  }
+  return log;
 }
 
 // ── 출처 도메인 ─────────────────────────────────────────────────────
@@ -190,4 +346,229 @@ export function sourceDomain(url: string): string {
 
 export function distinctDomains(urls: Iterable<string>): string[] {
   return [...new Set([...urls].map(sourceDomain).filter(Boolean))];
+}
+
+// ── AI 티 표현 기계 검사 ────────────────────────────────────────────
+// 사람 블로그 조사(.agents/handoff/blog-style-research.md)에서 지난 글(UBt06VkjUEE)에 반복된 보고서투 표현 목록.
+// 발견되면 해당 문장만 수정(또는 삭제)하도록 검증 루프가 되돌린다. 목록·임계값은 quality.test.ts가 고정한다.
+
+export interface AiTellRule {
+  id: string;
+  re: RegExp;
+  /** 수정 요청에 쓰는 설명 */
+  message: string;
+}
+
+export const AI_TELL_RULES: AiTellRule[] = [
+  { id: 'next-section', re: /다음(?:\s*섹션)?(?:에서는?|으로는|엔)\s?[^.!?]{0,60}?(?:살펴|알아|다루|짚어|확인|보겠|보고자|보도록)/, message: '"다음에서는 ~살펴보겠습니다" 식의 섹션 예고 문장' },
+  { id: 'will-look', re: /(?:살펴|알아|짚어|다뤄|따져|확인해)\s?보(?:겠습니다|겠다|겠어요|고자\s?합니다|도록\s?하겠|려\s?합니다)/, message: '"~살펴보겠습니다" 식의 안내 문장' },
+  { id: 'need-to-look', re: /(?:살펴볼|짚어볼|따져볼|검토할|고려할|확인할|파악할|점검할|모니터링할)\s?필요가\s?(?:있|많)/, message: '"~살펴볼 필요가 있습니다" 식의 보고서투' },
+  { id: 'will-act', re: /작용할\s?(?:것|수)|요인으로\s?작용/, message: '"~로 작용할 것입니다" 식의 추측성 단정' },
+  { id: 'seom', re: /(?:는|ㄴ|한|은)\s?셈(?:입니다|이다|이에요|이죠|이지요|이라)/, message: '"~하는 셈입니다" 식의 풀이 어미' },
+  { id: 'intent', re: /의도(?:로|라고|인\s?것으로)\s?(?:읽|보|해석)|의도(?:한|된)\s?것으로\s?(?:보|읽|해석)/, message: '"~의도로 읽힙니다" 식의 의도 추측' },
+  { id: 'design', re: /위한\s?(?:설계|구조|장치|메커니즘)(?:로|라고|처럼|인\s?것으로)?\s?(?:보|읽|판단)/, message: '"~위한 설계로 보입니다" 식의 설계 의도 추측' },
+  { id: 'importance', re: /의\s?중요성/, message: '"~의 중요성" 식의 추상 명사' },
+  { id: 'conclusion', re: /결론적으로|시사하는\s?바|라고\s?(?:할|볼)\s?수\s?있(?:습니다|다)|것으로\s?기대됩니다/, message: '"결론적으로/시사하는 바/~라고 할 수 있다" 식의 상투구' },
+];
+
+/**
+ * 지어낸 직접 경험·전문(傳聞) 표현: 우리는 자료를 읽고 정리하는 입장이라 "직접 해 봤다", "제 경험상", "동료가 쓰고 있다", "주변에서 쓴다"는 금지다.
+ * 허용: 부정("직접 돌려보진 않았다"), 읽기·확인 대상이 문서인 경우("README를 읽어 보니", "문서를 정리해 보니", "로그(원문)를 확인해 보니").
+ */
+const ACTION_VERBS = '(?:써|설치해|설치|돌려|실행해|사용해|테스트해|깔아|구동해|띄워|만들어|해)';
+const TRIED_RE = new RegExp(`${ACTION_VERBS}\\s?(?:보니|봤|보았|본\\s?결과|본\\s?뒤)(?!\\s?(?:진|지|는)?\\s?(?:않|못))`);
+const HEARSAY_RES = [
+  /(?:제|내|저의)\s?경험(?:상|으로는|에 따르면|에 비추어)/,
+  /(?:직접|제가|내가)\s?(?:써|사용해|겪어|경험해)\s?(?:본|봤|보니)/,
+  /(?:동료|지인|친구|선배|후배|팀원|회사\s?사람|주변\s?사람|커뮤니티\s?사람)[이가들은는]*\s?(?:이미\s?)?(?:쓰고|사용하고|도입해|써서|써 본|쓰는|쓴다고|쓰더라)/,
+  /주변에서\s?(?:쓰|사용|많이\s?쓰|들)/,
+  /(?:써 본|사용해 본|써본|사용해본)\s?사람들?(?:이|은|들은|의)/,
+];
+/** 읽기·확인 대상이 문서·원문일 때의 "~해 보니"는 정당한 표현(문서를 정리해 보니, 로그를 확인해 보니). 해당 구간을 지우고 검사한다. */
+const DOC_READING_RE = /(?:문서|README|리드미|원문|로그|릴리스\s?노트|모델\s?카드|논문|글|자료|공지|가이드|페이지|내용|기사|코드)[을를이가은는도]?\s?(?:다시\s?|꼼꼼히\s?|찬찬히\s?)?(?:읽어|읽다|정리해|확인해|살펴|훑어|비교해|따라가|들여다)\s?(?:보니|봤|보았|보면|본)/g;
+
+export function hasExperienceClaim(text: string): boolean {
+  const t = text.replace(DOC_READING_RE, ' ');
+  return TRIED_RE.test(t) || HEARSAY_RES.some((re) => re.test(t));
+}
+
+/**
+ * URL·꺾쇠 자리표시자를 문장에서 지우면 생기는 깨진 명령 흔적: "curl -fsSL | bash"(URL이 사라짐), "join ''"(<link>가 사라짐).
+ * 명령은 `$ 명령` 줄로만 보여 주고 문장에서는 이름만 말해야 한다.
+ */
+export function brokenCommandReasons(text: string): string[] {
+  const out: string[] = [];
+  if (/\b(?:curl|wget)\b(?:\s+-{1,2}[\w-]+)*\s*\|/.test(text)) out.push('URL이 지워진 깨진 명령(curl/wget … |) — 명령 전체는 `$` 줄로만, 문장에서는 이름만');
+  if (/(?:^|\s)(?:''|"")(?:\s|$|[.,])/.test(text)) out.push("빈 따옴표('')가 남은 깨진 명령·자리표시자 — 명령 전체는 `$` 줄로만");
+  return out;
+}
+
+/** 한 문장의 AI 티 표현 설명 목록(비면 통과). 명령 줄은 검사하지 않는다. */
+export function sentenceAiTells(text: string): string[] {
+  return AI_TELL_RULES.filter((r) => r.re.test(text)).map((r) => r.message);
+}
+
+const DEMONSTRATIVE_RE = /이러한|이렇게|이와\s?같은|이와\s?같이|이런|이처럼/;
+/** 문단 하나에서 지시어("이러한/이렇게/…")가 문장 수 대비 이 비율 이상이면(2회 이상) 과다. */
+export const DEMONSTRATIVE_PARA_RATIO = 0.34;
+/** 글 전체에서 지시어 문장 허용치 = max(2, 문장 수 × 이 비율). 넘는 뒤쪽 문장은 과다. */
+export const DEMONSTRATIVE_ARTICLE_RATIO = 0.08;
+
+/** 섹션 끝(마지막 문장)의 요약·정리 문장 패턴. 마지막 섹션(마무리)에는 적용하지 않는다. */
+const SECTION_SUMMARY_RES = [
+  /^(?:이처럼|이렇듯|이와\s?같이|결국|요약하면|정리하면|종합하면|한마디로|즉[,\s])/,
+  /(?:이러한|이런|이렇게)[^.!?]{0,40}(?:알\s?수\s?있|보여\s?줍|보여줍|의미합|의미한|뜻합|말해\s?줍|말해줍)/,
+];
+
+export function isSectionSummarySentence(text: string): boolean {
+  return SECTION_SUMMARY_RES.some((re) => re.test(text.trim()));
+}
+
+export interface UnitKey {
+  s: number;
+  p: number;
+  q: number;
+}
+
+export const unitKey = (s: number, p: number, q: number): string => `${s}:${p}:${q}`;
+
+/**
+ * 초안 전체의 AI 티 검사 → 문장 위치별 사유. 문장 표현(AI_TELL_RULES) + 섹션 끝 요약 문장(마지막 섹션 제외)
+ * + 지시어 과다(문단 비율·글 전체 허용치).
+ */
+export function findAiTells(draft: Draft): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  const add = (k: string, r: string) => {
+    const list = out.get(k) ?? [];
+    if (!list.includes(r)) list.push(r);
+    out.set(k, list);
+  };
+  const total = draft.sections.reduce((n, sec) => n + sec.paragraphs.reduce((m, p) => m + p.length, 0), 0);
+  let articleDemo = 0;
+  const allowance = Math.max(2, Math.floor(total * DEMONSTRATIVE_ARTICLE_RATIO));
+  const lastSec = draft.sections.length - 1;
+  draft.sections.forEach((sec, s) => {
+    sec.paragraphs.forEach((para, p) => {
+      const demoIdx: number[] = [];
+      para.forEach((sent, q) => {
+        if (sent.code) return;
+        for (const r of sentenceAiTells(sent.text)) add(unitKey(s, p, q), `AI 티 표현: ${r}`);
+        if (DEMONSTRATIVE_RE.test(sent.text)) {
+          demoIdx.push(q);
+          articleDemo++;
+          if (articleDemo > allowance) add(unitKey(s, p, q), 'AI 티 표현: "이러한/이렇게" 지시어를 글 전체에서 너무 자주 씀');
+        }
+      });
+      if (demoIdx.length >= 2 && demoIdx.length / para.length >= DEMONSTRATIVE_PARA_RATIO) {
+        for (const q of demoIdx.slice(1)) add(unitKey(s, p, q), 'AI 티 표현: 한 문단에서 "이러한/이렇게" 지시어가 반복됨');
+      }
+      if (s < lastSec && p === sec.paragraphs.length - 1 && para.length > 0) {
+        const q = para.length - 1;
+        if (!para[q].code && isSectionSummarySentence(para[q].text)) add(unitKey(s, p, q), 'AI 티 표현: 섹션 끝에서 앞 내용을 되풀이하는 요약 문장');
+      }
+    });
+  });
+  return out;
+}
+
+// ── 지시어로 시작하는 문장(가지치기 뒤 문맥 끊김 검출) ────────────────
+
+const DANGLING_START_RES = [
+  /^(?:이러한|이렇게|이와\s?같(?:은|이)|이처럼|이런|이렇듯|이에\s|이로\s?인|이를\s|이는\s|이때|이\s?때문에|그\s?때문에|그래서|그러나|그런데|그렇다면|그렇기\s?때문에|하지만|또한|따라서|여기서|위\s?(?:와|의)\s|앞서)/,
+  /^(?:이|그|저)\s?[가-힣A-Za-z0-9_-]{1,12}(?:은|는|이|가|을|를|도|에서|에|와|과|의)\s/,
+];
+
+/** 앞 문장이 있어야 이해되는 지시어·접속어로 시작하는 문장인가. */
+export function startsDangling(text: string): boolean {
+  const t = text.trim();
+  return DANGLING_START_RES.some((re) => re.test(t));
+}
+
+// ── 이모지·ㅋㅋ·말투 일관성 ─────────────────────────────────────────
+
+const EMOJI_RE = /\p{Extended_Pictographic}/gu;
+const LAUGH_RE = /[ㅋㅎ]{2,}/g;
+
+export function countEmoji(text: string): number {
+  return (text.match(EMOJI_RE) ?? []).length;
+}
+export function countLaughter(text: string): number {
+  return (text.match(LAUGH_RE) ?? []).length;
+}
+
+export type EndingClass = 'hapsyo' | 'haeyo' | 'da' | 'eumseum';
+
+/** 문장 종결 말투 분류(애매하면 null). 끝의 구두점·이모지·자모·말줄임은 무시한다. */
+export function classifyEnding(text: string): EndingClass | null {
+  const t = text
+    .trim()
+    .replace(/\p{Extended_Pictographic}/gu, '')
+    .replace(/[ㅋㅎㅠㅜ]+/g, '')
+    .replace(/[\s.!?…~)"'”’」』\]]+$/g, '')
+    .trim();
+  if (!t) return null;
+  if (/(?:습니다|ㅂ니다|입니다|됩니다|합니다|습니까|ㅂ니까|십시오|니다)$/.test(t)) return 'hapsyo';
+  if (/(?:요|죠|지요)$/.test(t)) return 'haeyo';
+  if (/(?:음|슴|함|임|됨|듯|봄)$/.test(t)) return 'eumseum';
+  if (/다$/.test(t)) return 'da';
+  return null;
+}
+
+/** 말투 불일치로 볼 최소 문장 수·비율(이 이상일 때만 불일치 문장들을 위반으로 올린다). */
+export const REGISTER_MISMATCH_MIN = 3;
+export const REGISTER_MISMATCH_RATIO = 0.2;
+
+/** 합니다체 글에서 자연스러운 구어 섞임(질문·~데요/~네요/~죠)은 불일치로 보지 않는다. */
+function acceptableMix(register: string, cls: EndingClass, text: string): boolean {
+  if (register === 'hapsyo' && cls === 'haeyo') return /[?？]\s*$/.test(text.trim()) || /(?:데요|네요|죠|지요|까요|군요)[.!?…\s]*$/.test(text.trim());
+  if (register === 'haeyo' && cls === 'da') return /[?？]\s*$/.test(text.trim());
+  return false;
+}
+
+export interface StyleProfileLike {
+  register: 'hapsyo' | 'haeyo' | 'da' | 'eumseum';
+  emoji: 'none' | 'minimal' | 'light';
+  laughter: 'none' | 'rare' | 'some';
+}
+const EMOJI_LIMIT = { none: 0, minimal: 2, light: 4 } as const;
+const LAUGH_LIMIT = { none: 0, rare: 2, some: 4 } as const;
+
+/**
+ * 페르소나 문체 프로필 대비 위반(문장 위치별 사유): 이모지·ㅋㅋ 허용치 초과, 글 안 말투(종결어미) 불일치.
+ * 말투 불일치는 일관성 있게 쓰라는 요구라, 어긋난 문장이 3개 이상이고 전체의 20% 이상일 때만 위반으로 올린다.
+ */
+export function findStyleViolations(draft: Draft, style: StyleProfileLike): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  const add = (k: string, r: string) => out.set(k, [...(out.get(k) ?? []), r]);
+  let emoji = 0;
+  let laugh = 0;
+  const mism: string[] = [];
+  let classified = 0;
+  draft.sections.forEach((sec, s) =>
+    sec.paragraphs.forEach((para, p) =>
+      para.forEach((sent, q) => {
+        if (sent.code) return;
+        const k = unitKey(s, p, q);
+        const e = countEmoji(sent.text);
+        if (e > 0) {
+          emoji += e;
+          if (emoji > EMOJI_LIMIT[style.emoji]) add(k, `문체 프로필: 이모지는 ${style.emoji === 'none' ? '쓰지 않는다' : `글 전체 ${EMOJI_LIMIT[style.emoji]}개 이하`}`);
+        }
+        const l = countLaughter(sent.text);
+        if (l > 0) {
+          laugh += l;
+          if (laugh > LAUGH_LIMIT[style.laughter]) add(k, `문체 프로필: ㅋㅋ·ㅎㅎ는 ${style.laughter === 'none' ? '쓰지 않는다' : `글 전체 ${LAUGH_LIMIT[style.laughter]}번 이하`}`);
+        }
+        const cls = classifyEnding(sent.text);
+        if (cls) {
+          classified++;
+          if (cls !== style.register && !acceptableMix(style.register, cls, sent.text)) mism.push(k);
+        }
+      })
+    )
+  );
+  if (mism.length >= REGISTER_MISMATCH_MIN && classified > 0 && mism.length / classified >= REGISTER_MISMATCH_RATIO) {
+    for (const k of mism) add(k, `문체 프로필: 글 전체 종결 말투를 ${style.register}로 일관해야 한다(이 문장만 어미를 맞춰 고칠 것)`);
+  }
+  return out;
 }

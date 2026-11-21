@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { composeDraft, buildSectionSystemPrompt, buildSectionUserPrompt, renderDraft } from './compose.js';
-import { buildCardRefs, parseSectionText } from './write-types.js';
+import { composeDraft, buildComposeSystemPrompt, buildComposeUserPrompt, splitSections, renderDraft } from './compose.js';
+import { MIN_CITED_RATIO } from './verify.js';
+import { getBlogStyle } from '../personas/blog-styles.js';
+import { buildCardRefs, parseSectionText, splitLongParagraphs } from './write-types.js';
 import { makeBundle, mockLlm, persona, usr } from './write-fixtures.js';
 import type { Outline } from './outline.js';
 
@@ -9,8 +11,8 @@ const outline: Outline = {
   angle: '릴리스 노트 정리',
   lengthHint: 'medium',
   sections: [
-    { heading: '무엇이 바뀌었나', purpose: '릴리스 소개', factIds: ['F1', 'F2'] },
-    { purpose: '논문 결과', factIds: ['F3'] },
+    { heading: '무엇이 바뀌었나', role: 'intro', size: 'long', purpose: '릴리스 소개', factIds: ['F1', 'F2'] },
+    { role: 'opinion', size: 'short', purpose: '논문 결과', factIds: ['F3'] },
   ],
 };
 
@@ -70,81 +72,128 @@ describe('출처 줄 형식', () => {
   });
 });
 
-describe('compose 프롬프트 규칙 문구', () => {
-  it('지어낸 경험·수치 금지, URL 금지, 마크다운 금지, 마커 지시가 들어 있다', () => {
-    const sys = buildSectionSystemPrompt(persona);
-    expect(sys).toContain('지어낸 경험');
-    expect(sys).toContain('만들어내지 마세요');
-    expect(sys).toContain('출처 URL을 본문에 쓰지 마세요');
-    expect(sys).toContain('마크다운 헤더');
-    expect(sys).toContain('[F3]');
-    expect(sys).toContain('[출처 종류]');
+describe('parseSectionText 명령 줄', () => {
+  const allowed = new Set(['F1', 'F2']);
+  it('"$ 명령 [F1]" 줄은 URL·마침표·옵션을 그대로 둔 한 줄 문단(code)으로 보존한다', () => {
+    const p = parseSectionText('설치는 한 줄입니다. [F1]\n$ curl -fsSL https://x.example/install.sh | sh [F1]\n$ npm i -g reason-network\n\n끝납니다.', allowed);
+    expect(p).toHaveLength(4);
+    expect(p[1]).toEqual([{ text: '$ curl -fsSL https://x.example/install.sh | sh', cardIds: ['F1'], code: true }]);
+    expect(p[2]).toEqual([{ text: '$ npm i -g reason-network', cardIds: [], code: true }]);
+  });
+  it('백틱으로 감싼 명령 줄도 받는다(백틱만 제거)', () => {
+    const p = parseSectionText('`$ pip install foo` [F2]', allowed);
+    expect(p[0][0]).toMatchObject({ text: '$ pip install foo', code: true, cardIds: ['F2'] });
+  });
+  it('렌더링: 명령 줄은 독립 줄로, 마침표가 붙지 않고, URL 포함 명령도 단독 링크 줄이 아니다', () => {
+    const bundle = makeBundle();
+    const d = { title: 't', sections: [{ factIds: ['F1', 'F3'], paragraphs: [[{ text: '설치합니다.', cardIds: ['F1'] }], [{ text: '$ curl -fsSL https://x.example/i.sh | sh', cardIds: ['F1'], code: true }], [{ text: '끝.', cardIds: ['F3'] }]] }] };
+    const { body } = renderDraft(d, bundle);
+    expect(body).toContain('설치합니다.\n\n$ curl -fsSL https://x.example/i.sh | sh\n\n끝.');
+    expect(body.split('\n').some((l) => /^https?:\/\/\S+$/.test(l.trim()) && !l.startsWith('-'))).toBe(false);
   });
 });
 
-describe('composeDraft / renderDraft', () => {
-  it('섹션마다 배정된 카드만 컨텍스트로 주고, 마커·마크다운 없이 출처 줄을 붙인다', async () => {
-    const llm = mockLlm((m) =>
-      usr(m).includes('(1/2)')
-        ? '릴리스 노트 보니까 v0.12.3이 2026년 11월 4일에 나왔다. [F1]\n\n**GPT-OSS** 지원이 붙었다. [F2]'
-        : '논문을 보면 MMLU에서 12% 올랐다고 한다. [F3]'
-    );
+describe('splitSections', () => {
+  it('=== N === 경계로 나누고, 경계가 없고 섹션이 하나면 전체를 1번으로 본다', () => {
+    const m = splitSections('=== 1 ===\n가나다.\n=== 2 ===\n라마바.', 2);
+    expect([...m.keys()]).toEqual([1, 2]);
+    expect(m.get(2)).toBe('라마바.');
+    expect(splitSections('그냥 본문.', 1).get(1)).toBe('그냥 본문.');
+    expect(splitSections('그냥 본문.', 2).size).toBe(0);
+  });
+  it('범위 밖·빈 섹션·중복 번호는 버린다', () => {
+    const m = splitSections('=== 1 ===\n\n=== 3 ===\n범위 밖.\n=== 2 ===\n둘.\n=== 2 ===\n또 둘.', 2);
+    expect([...m.keys()]).toEqual([2]);
+    expect(m.get(2)).toBe('둘.');
+  });
+});
+
+describe('compose 프롬프트 (사람 블로그 문체 재설계)', () => {
+  const style = getBlogStyle('gf-local');
+  const bundle = makeBundle();
+  it('시스템 프롬프트: 페르소나 문체 프로필·도입 규칙·장단점/의견·명령 줄·AI 티 금지·마커 비율이 들어 있다', () => {
+    const sys = buildComposeSystemPrompt(persona, style, { ...outline, frame: 'steps' });
+    for (const phrase of ['음슴체', '왜 이 글을 쓰나', '개념 정의로 글을 시작하지 마세요', '장단점', '개인 의견', '읽는 사람으로서의 진짜 경험', '직접 써봤다', '$ 명령 [F3]', '다음에서는/다음 섹션에서는 ~살펴보겠습니다', '=== 번호 ===', '출처 종류', '종결 부호', '조건·범위·인과', '고르지 않게', '단계 기록형']) expect(sys).toContain(phrase);
+    expect(sys).toContain(`${Math.round(MIN_CITED_RATIO * 100)}% 이상`); // 프롬프트의 마커 비율이 기계 검사 상수와 같다(QA 낮음 #2)
+    expect(sys).not.toContain('절반 이상');
+    expect(sys).not.toContain('2~5문장');
+  });
+  it('사용자 프롬프트: 섹션 배정(번호·소제목·역할·분량·카드)과 배정된 카드 전체를 함께 준다', () => {
+    const p = buildComposeUserPrompt(outline, buildCardRefs(bundle));
+    expect(p).toContain('1. 소제목: 무엇이 바뀌었나 / 역할: 도입');
+    expect(p).toContain('분량: 길게');
+    expect(p).toContain('분량: 짧게(2~3줄로 끝)');
+    expect(p).toContain('쓸 카드: F1, F2');
+    for (const id of ['[F1]', '[F2]', '[F3]']) expect(p).toContain(id);
+    expect(p).toContain('[출처 종류:');
+    expect(buildComposeUserPrompt(outline, buildCardRefs(bundle), '섹션 2번 없음')).toContain('[이전 응답 문제] 섹션 2번 없음');
+  });
+});
+
+describe('composeDraft — 글 전체를 한 번에 (렌더링은 renderDraft)', () => {
+  const full = '=== 1 ===\nREADME를 읽다가 v0.12.3이 2026년 11월 4일에 나왔다는 줄에서 멈췄다. [F1]\n\n**GPT-OSS** 지원이 붙었다. [F2]\n\n=== 2 ===\n논문에서는 MMLU에서 12% 올랐다고 한다. [F3]';
+  it('LLM을 한 번만 부르고, 카드 목록·섹션 배정을 같이 주며, 섹션별 카드만 근거로 인정한다', async () => {
+    const llm = mockLlm(() => full);
     const bundle = makeBundle();
     const draft = await composeDraft(bundle, outline, persona, { llm });
-    // 컨텍스트 격리
-    expect(usr(llm.calls[0].messages)).toContain('[F1]');
-    expect(usr(llm.calls[0].messages)).not.toContain('MMLU');
-    expect(usr(llm.calls[1].messages)).not.toContain('v0.12.3 was released');
-    // 시스템 프롬프트: 페르소나 + 문체 규칙, 짧게쓰기/출처금지 없음
-    const sys = buildSectionSystemPrompt(persona);
-    expect(sys).toContain('당신은 테스터입니다.');
-    expect(sys).toContain('상투적 패턴');
-    expect(sys).not.toContain('2~5문장');
-    expect(sys).not.toContain('절대 붙여넣지');
-
+    expect(llm.calls).toHaveLength(1);
+    expect(usr(llm.calls[0].messages)).toContain('[F3]');
+    expect(usr(llm.calls[0].messages)).toContain('MMLU');
+    expect(draft.sections).toHaveLength(2);
+    expect(draft.sections[0].heading).toBe('무엇이 바뀌었나');
+    expect(draft.sections[0].paragraphs[0][0].cardIds).toEqual(['F1']);
     const { body, usedUrls } = renderDraft(draft, bundle);
-    expect(body).not.toMatch(/\[F\d+\]/);
+    expect(body).not.toMatch(/\[F\d+\]|===/);
     expect(body.split('\n\n참고\n')[0]).not.toMatch(/\*\*|^#|^[-*] /m);
     expect(body).toContain('무엇이 바뀌었나\n\n');
-    expect(body).toMatch(/\n\n참고\n- Ollama release https:\/\/a\.example\/post\n- Paper https:\/\/b\.example\/paper$/);
     expect(usedUrls).toEqual(['https://a.example/post', 'https://b.example/paper']);
-    expect(draft.sections[0].paragraphs[0][0].cardIds).toEqual(['F1']);
   });
-
-  it('섹션 본문이 비면 ComposeError', async () => {
-    const llm = mockLlm(() => '   ');
-    await expect(composeDraft(makeBundle(), outline, persona, { llm })).rejects.toThrow(/비었다/);
+  it('섹션 경계가 빠지면 피드백과 함께 다시 요청하고, 계속 실패하면 ComposeError(3회)', async () => {
+    let n = 0;
+    const llm = mockLlm(() => (n++ === 0 ? '=== 1 ===\n첫 섹션만 있다. [F1]' : full));
+    const draft = await composeDraft(makeBundle(), outline, persona, { llm });
+    expect(draft.sections).toHaveLength(2);
+    expect(usr(llm.calls[1].messages)).toContain('2번 본문이 없거나');
+    await expect(composeDraft(makeBundle(), outline, persona, { llm: mockLlm(() => '   ') })).rejects.toThrow(/비었다/);
   });
-});
-
-describe('compose 블로그 프롬프트 (ai-social-blog-quality)', () => {
-  it('시스템 프롬프트: 블로그 서사·설명 깊이·출처 종류 정확성·종결 부호·섹션 연결 규칙', () => {
-    const sys = buildSectionSystemPrompt(persona);
-    for (const phrase of ['실무자의 기술 글', '용어는 처음 나올 때', '명령어', '출처 종류', '종결 부호', '다리', '전문가 수준']) expect(sys).toContain(phrase);
-  });
-  it('사용자 프롬프트: 역할 안내·글 전체 흐름·다음 섹션 예고, 카드에 출처 종류가 붙는다', () => {
-    const bundle = makeBundle();
-    const outline = { title: 'T', angle: 'a', lengthHint: 'long' as const, sections: [{ role: 'intro', purpose: '도입', factIds: ['F1'] }, { heading: '설치', role: 'usage', purpose: '설치 흐름', factIds: ['F2'] }] };
-    const p = buildSectionUserPrompt(outline, 0, [...buildCardRefs(bundle).values()].slice(0, 1), null);
-    expect(p).toContain('[글 전체 흐름]');
-    expect(p).toContain('[이 섹션의 역할] 도입');
-    expect(p).toContain('[다음 섹션 예고]: 설치');
-    expect(p).toContain('[출처 종류:');
-    expect(buildSectionUserPrompt(outline, 1, [], '앞 문장.')).not.toContain('[다음 섹션 예고]');
-  });
-  it('앞 섹션에서 이미 다룬 내용을 다음 섹션 프롬프트에 알려 반복을 막는다', async () => {
-    const bundle = makeBundle();
-    const outline = { title: 'T', angle: 'a', lengthHint: 'medium' as const, sections: [{ purpose: '첫째', factIds: ['F1'] }, { purpose: '둘째', factIds: ['F2'] }] };
-    const llm = mockLlm((m) => (usr(m).includes('이 섹션 (1/2)') ? 'v0.12.3이 11월 4일에 나왔다. [F1]' : 'GPT-OSS 지원이 추가됐다. [F2]'));
-    await composeDraft(bundle, outline, persona, { llm });
-    expect(usr(llm.calls[0].messages)).not.toContain('이미 다룬 내용');
-    expect(usr(llm.calls[1].messages)).toContain('[앞 섹션에서 이미 다룬 내용 — 반복 금지]');
-    expect(usr(llm.calls[1].messages)).toContain('Ollama v0.12.3이 2026년 11월 4일에 나왔다');
-  });
-  it('표현 강도 유지 규칙(권장→설계됨 과장 금지)과 숫자 환산 금지가 시스템 프롬프트에 있다', () => {
-    const sys = buildSectionSystemPrompt(persona);
-    expect(sys).toContain('표현 강도');
-    expect(sys).toContain('환산');
+  it('이전 문서에서 설치 명령이 빠지던 문제: 명령 줄이 본문까지 그대로 살아남는다', async () => {
+    const llm = mockLlm(() => '=== 1 ===\n설치는 이렇게 합니다. [F1]\n\n$ curl -fsSL https://a.example/install.sh | sh [F1]\n\n=== 2 ===\n끝입니다. [F3]');
+    const draft = await composeDraft(makeBundle(), outline, persona, { llm });
+    const { body } = renderDraft(draft, makeBundle());
+    expect(body).toContain('\n\n$ curl -fsSL https://a.example/install.sh | sh\n\n');
   });
 });
 
+describe('긴 문단 나누기·섹션 역할 기록', () => {
+  it('문장 5개 이상 문단은 문장 경계에서 2~3문장씩 균형 있게 나눈다(4문장 이하는 그대로, 명령 줄 유지)', () => {
+    const mk = (n: number) => Array.from({ length: n }, (_, i) => ({ text: `문장 ${i + 1}.`, cardIds: [] as string[] }));
+    expect(splitLongParagraphs([mk(4)]).map((p) => p.length)).toEqual([4]);
+    expect(splitLongParagraphs([mk(5)]).map((p) => p.length)).toEqual([3, 2]);
+    expect(splitLongParagraphs([mk(8)]).map((p) => p.length)).toEqual([3, 3, 2]);
+    expect(splitLongParagraphs([mk(12)]).map((p) => p.length)).toEqual([3, 3, 3, 3]);
+    const code = [{ text: '$ npm i x', cardIds: [], code: true }];
+    expect(splitLongParagraphs([code, mk(1)])).toEqual([code, mk(1)]);
+  });
+  it('composeDraft: 모델이 한 문단에 몰아 써도 4문장 이하로 나누고, 개요의 role을 섹션에 기록한다', async () => {
+    const one = Array.from({ length: 9 }, (_, i) => `설정 ${i + 1}번을 읽었다. [F1]`).join(' ');
+    const llm = mockLlm(() => `=== 1 ===\n${one}\n\n=== 2 ===\n끝이다. [F3]`);
+    const draft = await composeDraft(makeBundle(), outline, persona, { llm });
+    expect(draft.sections[0].paragraphs.map((p) => p.length)).toEqual([3, 3, 3]);
+    expect(draft.sections.map((s) => s.role)).toEqual(['intro', 'opinion']);
+  });
+});
+
+describe('명령 줄 출처 밝히기·원문 줄 전체 일치 프롬프트 (회차 2)', () => {
+  it('프롬프트가 원문 한 줄 전체와 같게, 바로 앞 문장에서 출처를 밝히게 요구한다', () => {
+    const sys = buildComposeSystemPrompt(persona, getBlogStyle('gf-local'), { ...outline, frame: 'steps' });
+    for (const w of ['원문의 한 줄 전체와 같아야', '잘라 쓰거나 이어 붙이지', '어느 출처', 'README에 적힌 설치 명령']) expect(sys).toContain(w);
+  });
+  it('백틱 허용 프로필(gf-coding)은 규칙 7이 인라인 백틱을 허용하고 파서가 보존한다', async () => {
+    const sys = buildComposeSystemPrompt(persona, getBlogStyle('gf-coding'), { ...outline, frame: 'claims' });
+    expect(sys).toContain('`백틱`만 허용');
+    expect(sys).not.toContain('백틱을 쓰지 마세요');
+    const llm = mockLlm(() => '=== 1 ===\n`list_team`을 읽다가 멈췄다. [F1]\n\n=== 2 ===\n끝이다. [F3]');
+    const d = await composeDraft(makeBundle(), outline, { ...persona, id: 'gf-coding' }, { llm });
+    expect(d.sections[0].paragraphs[0][0].text).toContain('`list_team`');
+  });
+});

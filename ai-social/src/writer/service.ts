@@ -22,7 +22,8 @@ import { collectCandidates } from './sources/registry.js';
 import type { FeedReader } from './topic.js';
 import type { WriterLlm } from './write-types.js';
 
-export type PublishFn = (post: { title: string; body: string }) => Promise<{ ok: boolean; id?: string; error?: string }>;
+export type PublishResult = { ok: boolean; id?: string; error?: string; /** 글 작성 요청이 타임아웃돼 최근 글 조회로 id를 복구한 경우 */ recovered?: boolean };
+export type PublishFn = (post: { title: string; body: string }) => Promise<PublishResult>;
 /** 게시 모드는 publish 콜백이 반드시 있어야 한다(타입으로 강제). */
 export type PublishMode = { dryRun: true } | { dryRun: false; publish: PublishFn };
 
@@ -46,7 +47,7 @@ export interface WriterOutcome {
   draft: DraftRecord;
   result: WriterRunResult;
   /** 게시를 시도했을 때만(DRY_RUN이거나 discarded면 null) */
-  published: { ok: boolean; id?: string; error?: string } | null;
+  published: PublishResult | null;
 }
 
 export type ServiceDeps = Omit<WriterRunDeps, 'feed' | 'recentTexts' | 'manual'>;
@@ -92,6 +93,13 @@ export class WriterService {
       if (published.ok && published.id) {
         this.drafts.setPublished(draft.id, published.id);
         draft.publishedPostId = published.id;
+        if (published.recovered) {
+          // 요청 타임아웃 뒤 최근 글에서 id를 복구했다 — draft·로그에 남겨 추적할 수 있게 한다
+          const note = 'publish-recovered: 글 작성 요청이 타임아웃돼 최근 글 조회로 게시 id를 복구함';
+          this.drafts.addReason(draft.id, note);
+          draft.reasons = [...draft.reasons, note];
+          console.error(`[writer] ${persona.nickname}: ${note} (${published.id})`);
+        }
         usageOk = true;
       }
     }

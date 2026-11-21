@@ -136,7 +136,7 @@ describe('SocialAgent: DRY_RUN', () => {
     expect(client.toggleReaction).toHaveBeenCalled();
     expect(client.createComment).toHaveBeenCalled();
     expect((produce.mock.calls[0] as any[])[2].dryRun).toBe(false);
-    expect(client.createPost).toHaveBeenCalledWith({ categoryId: 'cat-1', title: '새 글', body: '본문' });
+    expect(client.createPost).toHaveBeenCalledWith(expect.objectContaining({ categoryId: 'cat-1', title: '새 글', body: '본문' }));
     const logs = state.getLogs(50, persona.id);
     expect(logs.some((l) => l.type === 'post' && l.targetId === 'new-post')).toBe(true);
     expect(logs.some((l) => l.type === 'dry-run')).toBe(false);
@@ -207,7 +207,7 @@ describe('SocialAgent: 폐기 사유 요약·수동 주제 지정', () => {
     const produce = vi.fn(async (_p: unknown, _c: unknown, mode: any) => ({ ...passedOutcome(), published: await mode.publish?.({ title: 't', body: 'b' }) ?? null }));
     const r = await make(client, produce, false).writeManual({ topic: '주제', urls: ['https://a.example/x'], publish: true });
     expect(client.ensureAuthenticated).toHaveBeenCalled();
-    expect(client.createPost).toHaveBeenCalledWith({ categoryId: 'cat-1', title: 't', body: 'b' });
+    expect(client.createPost).toHaveBeenCalledWith(expect.objectContaining({ categoryId: 'cat-1', title: 't', body: 'b' }));
     expect(r).toMatchObject({ ok: true, published: true, dryRun: false });
     client.createPost.mockClear();
     produce.mockClear();

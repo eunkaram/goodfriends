@@ -219,6 +219,11 @@ describe('verifyDraft — 제목·소제목·마커 규칙 (QA #2 #3 #6)', () =>
         return JSON.stringify({ reviews: lines.map((l) => ({ i: Number(l[1]), sentence: l[3], cardIds: [], note: 'n', factual: true, verdict: 'supported', ...judge(l[3], l[2]) })) });
       }
       if (sys(m).includes('고치는 중')) return fixer();
+      // 문맥 이음(가지치기 뒤): 기본은 문단을 그대로 돌려준다(이음 동작 자체는 별도 테스트가 검증)
+      if (sys(m).includes('이어 쓰는 중')) {
+        const para = usr(m).split('[이을 문단]\n')[1]?.split('\n\n[사실 카드]')[0] ?? '';
+        return JSON.stringify({ action: 'rewrite', text: para });
+      }
       return undefined;
     });
   }
@@ -363,6 +368,7 @@ describe('verifyDraft — 블로그 품질 개선(ai-social-blog-quality)', () =
         return JSON.stringify({ reviews: lines.map((l) => ({ i: Number(l[1]), sentence: l[3], cardIds: [], note: 'n', factual: true, verdict: 'supported', ...judge(l[3]) })) });
       }
       if (sys(m).includes('고치는 중')) return fixer(m);
+      if (sys(m).includes('이어 쓰는 중')) return JSON.stringify({ action: 'rewrite', text: usr(m).split('[이을 문단]\n')[1]?.split('\n\n[사실 카드]')[0] ?? '' });
       return undefined;
     });
   }

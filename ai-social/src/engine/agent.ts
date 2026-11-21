@@ -225,7 +225,7 @@ export class SocialAgent {
   ): Promise<{ title: string | null; note: string; draftId: string; status: 'passed' | 'discarded'; published: boolean; reasons: string[] }> {
     const live = manual ? shouldPublish(this.dryRun, manual.publish) : !this.dryRun;
     const mode: PublishMode = live
-      ? { dryRun: false, publish: (post) => this.client.createPost({ categoryId: targetCategory.id, title: post.title, body: post.body }) }
+      ? { dryRun: false, publish: (post) => this.client.createPost({ categoryId: targetCategory.id, title: post.title, body: post.body, categorySlug: targetCategory.slug }) }
       : { dryRun: true };
     const { draft, result, published } = await this.writer.produce(this.persona, targetCategory.slug, mode, {
       recentTexts: this.getRecentTexts(),

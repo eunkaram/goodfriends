@@ -66,10 +66,12 @@ const MENTION_PATTERNS: { kind: SourceKind; re: RegExp }[] = [
   { kind: 'release-notes', re: /릴리[스즈]\s*노트|릴리[스즈]\s*공지|release\s*notes?|change\s*log|변경\s*(?:로그|내역|사항\s*문서)/i },
   { kind: 'readme', re: /README|리드미/i },
   { kind: 'model-card', re: /모델\s*카드|model\s*card/i },
-  { kind: 'paper', re: /논문|초록|\bpaper\b|\babstract\b/i },
+  // 초록(색)·abstract class처럼 다른 뜻으로 쓰인 표현은 논문 지칭이 아니다
+  { kind: 'paper', re: /논문|초록(?![색빛불])|\bpaper\b|\babstract\b(?!\s*(?:class|classes|method|methods|type|types|syntax|factory|interface|base|keyword|data))/i },
   { kind: 'blog', re: /공식\s*블로그|블로그\s*(?:글|포스트|게시물)|\bblog\s*post\b/i },
   { kind: 'docs', re: /공식\s*문서|문서(?!화|를\s*쓰|\s*작성)|\bdocs?\b|documentation/i },
-  { kind: 'news', re: /기사|보도/i },
+  // 기사: 뉴스 기사 뜻일 때만(엔지니어·운전 "기사", "기사님/기사들"은 제외)
+  { kind: 'news', re: /(?:뉴스|관련|해당|이|그|위|원|최근|언론)\s?기사(?!님|단|들)|(?<![가-힣])기사(?:에\s?따르면|에서는?|에는|를\s?(?:보면|읽|참고|인용)|의\s?(?:내용|제목)|\s?(?:내용|제목|링크))|보도(?:에|된|자료|했)/i },
 ];
 
 /** 표현 종류 → 근거 카드의 실제 종류 중 이것이면 맞는 것으로 인정. */

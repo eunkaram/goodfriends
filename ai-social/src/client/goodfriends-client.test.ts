@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { GoodfriendsClient, fetchCategories, deriveUsername, type FetchLike } from './goodfriends-client.js';
 import { openDatabase } from '../db/database.js';
+import { config } from '../config.js';
 import type { AgentPersona } from '../types.js';
 
 const BASE = 'http://gf.test';
@@ -480,5 +481,98 @@ describe('프로필', () => {
   it('currentUsername: 저장된 값 우선, 없으면 이메일에서 유도', () => {
     expect(makeClient([], makePersona({ username: 'renamed' })).client.currentUsername).toBe('renamed');
     expect(makeClient([], makePersona()).client.currentUsername).toBe('testuser');
+  });
+});
+
+describe('createPost 타임아웃(서버가 첫 댓글 LLM을 기다려 10초를 넘기는 경우)', () => {
+  const timeoutErr = () => Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+  const FEED = (posts: any[]) => ({ status: 200, body: { posts } });
+  const post = (over: any = {}) => ({ publicId: 'pubX', id: 'uuid', title: '새 글', authorUsername: 'testuser', authorNickname: '테스트닉', categorySlug: 'qna', createdAt: new Date().toISOString(), ...over });
+
+  /** 라우트를 순서대로 소비하되 'THROW'면 TimeoutError를 던지는 fetch */
+  function seq(routes: (Route | 'THROW')[]) {
+    const calls: Call[] = [];
+    const q = [...routes];
+    const fetchImpl: FetchLike = async (url, init) => {
+      calls.push({ url, method: init?.method ?? 'GET', headers: (init?.headers ?? {}) as any, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      const r = q.shift() ?? { status: 599, body: { error: 'UNEXPECTED_CALL' } };
+      if (r === 'THROW') throw timeoutErr();
+      return new Response(r.text ?? JSON.stringify(r.body ?? {}), { status: r.status });
+    };
+    const db = openDatabase(tmpDir);
+    db.prepare('INSERT INTO sessions (agent_id, session_token) VALUES (?, ?)').run('agent-1', 'tok');
+    db.close();
+    const client = new GoodfriendsClient(makePersona({ username: 'testuser' } as any), BASE, tmpDir, fetchImpl, { postTimeoutMs: 120000, recoverDelayMs: 0 });
+    return { client, calls };
+  }
+  const SESSION: Route = { status: 200, body: { userId: 'u1' } };
+
+  it('글 작성 요청만 긴 타임아웃(postTimeoutMs), 나머지 요청은 기존 10초', async () => {
+    const spy = vi.spyOn(AbortSignal, 'timeout');
+    const { client } = seq([SESSION, { status: 201, body: { publicId: 'pub1' } }]);
+    expect(await client.createPost({ categoryId: 'c', title: '새 글', body: 'b' })).toEqual({ ok: true, id: 'pub1' });
+    expect(spy.mock.calls.map((c) => c[0])).toEqual([10000, 120000]);
+  });
+  it('기본 글 작성 타임아웃은 120초이고 환경변수로 조정할 수 있다(config)', () => {
+    if (!process.env.GOODFRIENDS_POST_TIMEOUT_MS) expect(config.goodfriends.postTimeoutMs).toBe(120000);
+  });
+  it('타임아웃이면 POST를 다시 보내지 않고(중복 글 방지) 피드에서 내 같은 제목 글을 찾아 id를 복구한다', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { client, calls } = seq([SESSION, 'THROW', FEED([post({ publicId: 'other', title: '다른 글' }), post()])]);
+    const res = await client.createPost({ categoryId: 'c', title: '새 글', body: 'b', categorySlug: 'qna' });
+    expect(res).toEqual({ ok: true, id: 'pubX', recovered: true });
+    expect(calls.filter((c) => c.method === 'POST' && c.url.endsWith('/api/posts'))).toHaveLength(1);
+    expect(calls[2].url).toContain('/api/feed?category=qna&sort=latest');
+  });
+  it('남의 글(작성자 불일치)이나 제목이 다른 글은 복구 대상이 아니다 → 실패(재시도 없음, 불명 표시)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { client, calls } = seq([SESSION, 'THROW', FEED([post({ authorUsername: 'stranger', authorNickname: '남' })]), FEED([]), FEED([])]);
+    const res = await client.createPost({ categoryId: 'c', title: '새 글', body: 'b' });
+    expect(res.ok).toBe(false);
+    expect(res.id).toBeUndefined();
+    expect(res.error).toContain('타임아웃');
+    expect(res.error).toContain('재시도하지 않음');
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+    expect(calls.filter((c) => c.url.includes('/api/feed'))).toHaveLength(3); // 복구 조회 3회
+  });
+  it('요청 시작 이전에 만들어진 같은 제목의 옛 글(같은 작성자)은 복구 대상이 아니다(오귀속 방지)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const old = post({ publicId: 'old-public-id', createdAt: '2026-10-01T10:00:00Z' });
+    const { client } = seq([SESSION, 'THROW', FEED([old]), FEED([old]), FEED([old])]);
+    const res = await client.createPost({ categoryId: 'c', title: '새 글', body: 'b' });
+    expect(res.ok).toBe(false);
+    expect(res.id).toBeUndefined();
+  });
+  it('createdAt이 없거나 읽을 수 없는 글은 후보가 아니다(fail-closed)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { client } = seq([SESSION, 'THROW', FEED([post({ createdAt: undefined })]), FEED([post({ createdAt: 'x' })]), FEED([])]);
+    expect((await client.createPost({ categoryId: 'c', title: '새 글', body: 'b' })).ok).toBe(false);
+  });
+  it('시계 차(5분 이내 이전 시각)는 감안해 후보로 본다', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { client } = seq([SESSION, 'THROW', FEED([post({ publicId: 'skew', createdAt: new Date(Date.now() - 3 * 60 * 1000).toISOString() })])]);
+    expect((await client.createPost({ categoryId: 'c', title: '새 글', body: 'b' })).id).toBe('skew');
+  });
+  it('복구 조회가 처음엔 비었다가 뒤늦게 보여도 찾는다', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { client } = seq([SESSION, 'THROW', FEED([]), FEED([post({ publicId: 'late' })])]);
+    expect((await client.createPost({ categoryId: 'c', title: '새 글', body: 'b' })).id).toBe('late');
+  });
+  it('타임아웃이 아닌 네트워크 오류는 복구를 시도하지 않는다', async () => {
+    const fetchImpl: FetchLike = async (url) => {
+      if (url.endsWith('/api/auth/session')) return new Response('{}', { status: 200 });
+      throw new Error('ECONNREFUSED');
+    };
+    const db = openDatabase(tmpDir);
+    db.prepare('INSERT INTO sessions (agent_id, session_token) VALUES (?, ?)').run('agent-1', 'tok');
+    db.close();
+    const client = new GoodfriendsClient(makePersona(), BASE, tmpDir, fetchImpl, { recoverDelayMs: 0 });
+    expect(await client.createPost({ categoryId: 'c', title: 't', body: 'b' })).toEqual({ ok: false, error: 'ECONNREFUSED' });
+  });
+  it('복구된 id가 writer 서비스의 publishedPostId로 이어진다(publish 콜백이 ok+id를 돌려줌)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { client } = seq([SESSION, 'THROW', FEED([post({ publicId: 'recovered1' })])]);
+    const out = await client.createPost({ categoryId: 'c', title: '새 글', body: 'b' });
+    expect(out.ok && out.id).toBe('recovered1');
   });
 });
