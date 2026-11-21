@@ -18,6 +18,7 @@
 | ai-social-human-voice | 사람 블로그 문체 조사 기반 페르소나별 문체 프로필 + 전체 초안 작성 + 가지치기 뒤 이음 + AI 티 표현 검사 + createPost 타임아웃 (Bryan 요청 2026-11-21) | 완료(2회차) | qa | .agents/qa/ai-social-human-voice-2.md |
 | ai-social-voice-fixes | 문맥 이음이 조건을 덧붙이는 문제, 같은 사실 반복, 빈 명령 안내 수정 (Bryan 승인 2026-11-21) | 완료(2회차) | qa | .agents/qa/ai-social-voice-fixes-2.md |
 | ai-social-manual-repeat | 수동 주제 지정에 allowRepeat 옵션(기본 꺼짐) — 운영자가 같은 주제 재작성을 명시할 때만 자기 초안 제목 중복 검사 생략 (Bryan 요청 재실행용 2026-11-21) | 완료(1회차) | qa | .agents/qa/ai-social-manual-repeat-1.md |
+| ai-social-source-grounded | 원문 전체 기반 작성·원문 전체 대조 검증·삭제 대신 고쳐 쓰기·의견/설명 문장 보존·의미 중복·조건 묶임 검사 (Bryan 승인 A안 2026-11-21) | 완료(2회차) | qa | .agents/qa/ai-social-source-grounded-2.md |
 
 ## 작업 상세
 
@@ -52,3 +53,7 @@
 ### ai-social-daemon
 - 요구: `ai-social/deploy/com.server.goodfriends-ai-social.plist`(LaunchDaemon, UserName=server, WorkingDirectory=ai-social, 로그 경로) 템플릿과 `install.sh`(sudo로 Bryan이 실행, 복사·load만). 에이전트는 실행 금지. 서버 setup 스크립트·install_summary 기록은 모든 작업 후 오케스트레이터가 남김.
 - 완료: `plutil -lint` 통과, 스크립트 `bash -n` 통과, README에 설치·정지 절차.
+
+### ai-social-source-grounded
+- 요구: (1) compose·outline이 사실 카드뿐 아니라 출처 원문 전체(출처별 상한, ctx 131072 안)를 읽고 쓴다. (2) 검증은 문장마다 원문 전체와 대조해 종류를 나눈다 — 사실 문장(원문 인용 근거 필수, 인용은 원문에 실제로 있어야 함 기계 확인), 설명·연결·의견 문장("새 사실·수치·조건을 지어내지 않았는가"만 판정). (3) 근거 부족·왜곡 문장은 삭제하지 않고 원문 근거를 주고 고쳐 쓴다(최대 2회), 그래도 실패할 때만 삭제. (4) 의미 중복(표현만 다른 같은 사실)·조건 묶임(일반 규칙을 특정 조건 아래로 넣음) 검사. (5) 의견·한계 섹션이 비면 보강하거나 폐기 사유 기록. 기존 안전장치(지어낸 경험·수치 금지, 명령 줄 원문 일치, 출처 2도메인, content-gate, 제목 중복) 유지.
+- 완료: Reason Network README 픽스처로 회귀 테스트 — 정의 문장("what it's doing right now" 근거)·라이선스("MIT OR Apache-2.0") 문장이 살아남음, "자체 릴레이를 운영하면 팀원만 연결" 같은 조건 묶임 검출, 같은 사실 3회 반복 병합, 원문에 없는 인용은 근거 불인정, 의견 문장은 새 사실이 없으면 통과. LLM 모킹 흐름 테스트, `npm test`·`npm run typecheck` 통과.

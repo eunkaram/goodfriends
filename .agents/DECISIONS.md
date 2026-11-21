@@ -20,3 +20,6 @@
 - 2026-11-21 ai-social-human-voice: 사람 블로그 6편 문체 조사(.agents/handoff/blog-style-research.md) 기반. 1회차 FAIL(문체 프로필↔systemPrompt 서식 지시 충돌 등 7건) → 2회차 PASS(낮음 6건). 결정: 블로그 경로는 문체 프로필이 서식 지시보다 우선, 명령 줄은 원문 한 줄 완전 일치만, curl|bash 공식 설치 명령 노출은 Bryan 확인 사항, gf-coding만 백틱 허용.
 - 2026-11-21 ai-social-voice-fixes: 1회차 FAIL(연결어 기계 제거가 비문 생성, 전역 병합이 구체 문장 삭제) → 2회차 PASS(낮음 4건: 이음 첫 문장 연결어는 문단 거절, 근접 중복 경로의 한국어 추가 사실 삭제 잔여 등). '이 경우 팀원만' 원인은 compose 최초 작성 — compose 경로 연결어는 프롬프트·리뷰어 의존.
 - 2026-11-21 ai-social-manual-repeat: QA PASS(낮음 5건 — discarded 초안 reasons에 repeat-allowed 표시, CLI 사유 라벨 등). 기본 꺼짐·수동 경로 전용이라 자동 세션 영향 없음.
+- 2026-11-21 ai-social-source-grounded: Bryan이 A안(원문 전체 기반 작성·대조) 승인. START=a41715c1bdb2a5f4bf2907d28c2173189ad88015
+- 2026-11-21 ai-social-source-grounded 1회차: QA PASS(낮음 7)이나 오케스트레이터 판단으로 FAIL 처리 — #1(마커 없는 fact에 무관 quote로 출처 부착)·#2(factual:false로 근거 검사 우회)는 허위 게시 경로라 '잘못된 정보 금지' 요구에 어긋남. 2회차에서 #1·#2·#3·#5·#6·#7 수정.
+- 2026-11-21 ai-social-source-grounded 2회차: QA PASS(낮음 5). 남은 경로(무관 quote+토큰, [F#] 카드 대체 시 의미 대조 없음)는 모두 리뷰어가 무근거 문장을 supported로 판정해야 성립 — 의미 판정은 리뷰어 신뢰가 기존 구조와 동일 수준이라 수용, 커밋 후 실측으로 확인. #4 근거 문구(2도메인=2문장 아님) 부정확하나 하한 미도입 판단은 유지.

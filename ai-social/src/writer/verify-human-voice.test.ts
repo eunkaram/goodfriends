@@ -19,6 +19,8 @@ interface Judge {
   review?: (text: string, kind: string, line: string) => { verdict?: string; factual?: boolean; note?: string };
   fixer?: (m: any) => string;
   repairer?: (m: any, paragraph: string) => string;
+  /** 의견·한계 섹션 보강 작성(원문 근거). 기본은 빈 텍스트 */
+  reinforcer?: (m: any) => string;
 }
 function llmWith(j: Judge = {}) {
   return mockLlm((m) => {
@@ -27,9 +29,10 @@ function llmWith(j: Judge = {}) {
       const lines = [...usr(m).matchAll(/^(\d+)\. \(([^)]*)\) \[근거: [^\]]*\](.*)$/gm)];
       return JSON.stringify({ reviews: lines.map((l) => {
         const text = l[3].replace(/^ \[카드 여러 장을 엮은 문장[^\]]*\]/, '').trim();
-        return { i: Number(l[1]), sentence: text, cardIds: [], factual: true, verdict: 'supported', note: 'n', ...(j.review?.(text, l[2], l[3]) ?? {}) };
+        return { i: Number(l[1]), sentence: text, cardIds: [], factual: true, noNewClaim: true, verdict: 'supported', note: 'n', ...(j.review?.(text, l[2], l[3]) ?? {}) };
       }) });
     }
+    if (sys(m).includes('보강해 쓰는 중')) return (j.reinforcer ?? (() => ''))(m);
     if (sys(m).includes('고치는 중')) return (j.fixer ?? (() => JSON.stringify({ action: 'delete' })))(m);
     if (sys(m).includes('이어 쓰는 중')) {
       const para = usr(m).split('[이을 문단]\n')[1]?.split('\n\n[사실 카드]')[0] ?? '';
@@ -290,6 +293,8 @@ describe('검증 뒤에도 도입·장단점·의견 섹션이 남아야 passed(
   it('세 역할이 다 남아 있으면 통과', async () => {
     const r = await verifyDraft(makeBundle(), withRoles(['intro', 'tradeoff', 'opinion'], [[[GOOD]], [[OTHER]], [[op]]]), persona, { llm: opinionLlm(), style: null });
     expect(r.status).toBe('passed');
+    // 장단점 섹션이 사실(마커 문장)뿐이라 원문 근거로 보강을 시도했고, 보강이 비어 기록만 남았다(폐기 아님)
+    expect(r.review.voiceGaps?.join()).toContain('tradeoff');
   });
   it('가지치기로 의견 섹션이 사라지면 discarded(사유에 역할 명시)', async () => {
     const llm = llmWith({ review: (t) => (t === op.text ? { verdict: 'unsupported' } : {}) });

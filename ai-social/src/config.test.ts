@@ -27,6 +27,6 @@ describe('드라이런·writer 한도 기본값', () => {
   });
   it('writer 데드라인 기본 40분, LLM 호출 상한 기본 250', () => {
     if (!process.env.WRITER_DEADLINE_MS) expect(config.writer.deadlineMs).toBe(40 * 60 * 1000);
-    if (!process.env.WRITER_MAX_LLM_CALLS) expect(config.writer.maxLlmCalls).toBe(250);
+    if (!process.env.WRITER_MAX_LLM_CALLS) expect(config.writer.maxLlmCalls).toBe(320);
   });
 });

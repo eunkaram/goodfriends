@@ -653,7 +653,7 @@ export async function attachImages(result: WriteResult, bundle: ResearchBundle, 
   }
 
   const images = new Map<number, BodyImage>(attached.map((a) => [a.sectionIndex, { url: a.url, credit: a.credit }]));
-  const { body } = renderBody(result.draft, buildCardRefs(bundle), images);
+  const { body } = renderBody(result.draft, buildCardRefs(bundle), images, bundle.sources);
   deps.log?.(`[images] ${attached.length}장 첨부(후보 ${seenCandidates.size}개, 탈락 ${rejections.length}건)`);
   return { ...result, body, images: attached, imageRejections: rejections, imageReport: report(seenCandidates.size, attached.length, rejections.length, '') };
 }

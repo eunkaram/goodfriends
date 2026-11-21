@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
 import { composeDraft, buildComposeSystemPrompt, buildComposeUserPrompt, splitSections, renderDraft } from './compose.js';
-import { MIN_CITED_RATIO } from './verify.js';
 import { getBlogStyle } from '../personas/blog-styles.js';
 import { buildCardRefs, parseSectionText, splitLongParagraphs } from './write-types.js';
 import { makeBundle, mockLlm, persona, usr } from './write-fixtures.js';
@@ -114,7 +113,8 @@ describe('compose 프롬프트 (사람 블로그 문체 재설계)', () => {
   it('시스템 프롬프트: 페르소나 문체 프로필·도입 규칙·장단점/의견·명령 줄·AI 티 금지·마커 비율이 들어 있다', () => {
     const sys = buildComposeSystemPrompt(persona, style, { ...outline, frame: 'steps' });
     for (const phrase of ['음슴체', '왜 이 글을 쓰나', '개념 정의로 글을 시작하지 마세요', '장단점', '개인 의견', '읽는 사람으로서의 진짜 경험', '직접 써봤다', '$ 명령 [F3]', '다음에서는/다음 섹션에서는 ~살펴보겠습니다', '=== 번호 ===', '출처 종류', '종결 부호', '조건·범위·인과', '고르지 않게', '단계 기록형']) expect(sys).toContain(phrase);
-    expect(sys).toContain(`${Math.round(MIN_CITED_RATIO * 100)}% 이상`); // 프롬프트의 마커 비율이 기계 검사 상수와 같다(QA 낮음 #2)
+    expect(sys).not.toContain('% 이상'); // 마커 비율 요구는 폐기됐다(사실 문장에만 [F#]/[S#], 설명·의견은 마커 없이)
+    expect(sys).toContain('[S2]');
     expect(sys).not.toContain('절반 이상');
     expect(sys).not.toContain('2~5문장');
   });

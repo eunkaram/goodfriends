@@ -3,7 +3,7 @@ import {
   extractTokens, machineCheck, claimTokenCheck, parseReviewerResponse, verifyDraft, checkClaimSupport,
 } from './verify.js';
 import { buildCardRefs, type Draft } from './write-types.js';
-import { buildReviewerPrompts, finalGate, MIN_CITED_RATIO } from './verify.js';
+import { buildReviewerPrompts, finalGate, MIN_FACT_PASS_RATIO } from './verify.js';
 import { findMarkdownResidue } from './write-types.js';
 import { makeBundle, mockLlm, persona, sys, usr } from './write-fixtures.js';
 
@@ -134,9 +134,9 @@ describe('verifyDraft 흐름', () => {
     const llm = scripted(() => 'supported', () => { fixCalls++; return JSON.stringify({ action: 'rewrite', text: 'v0.14.0이 나왔다. [F1]' }); });
     const r = await verifyDraft(makeBundle(), draftOf([good, bad]), persona, { llm });
     expect(r.status).toBe('passed');
-    expect(fixCalls).toBe(1); // 재작성은 1회, 재검수 뒤 남은 위반 문장은 LLM 없이 가지치기(삭제)
-    expect(r.review.rounds).toBe(2);
-    expect(r.review.fixes.map((f) => f.after)).toEqual(['v0.14.0이 나왔다.', null]);
+    expect(fixCalls).toBe(2); // 고쳐 쓰기는 최대 2회(매번 재판정), 그래도 남은 위반 문장은 LLM 없이 가지치기(삭제)
+    expect(r.review.rounds).toBe(3);
+    expect(r.review.fixes.map((f) => f.after)).toEqual(['v0.14.0이 나왔다.', 'v0.14.0이 나왔다.', null]);
     expect(r.draft.sections[0].paragraphs.flat().map((x) => x.text)).toEqual([good.text]);
     // 위반 문장만 남은 글은 삭제 후 본문이 비어 폐기
     const only = await verifyDraft(makeBundle(), draftOf([bad]), persona, { llm });
@@ -216,7 +216,7 @@ describe('verifyDraft — 제목·소제목·마커 규칙 (QA #2 #3 #6)', () =>
       if (sys(m).includes('사실 확인 검수자')) return JSON.stringify({ results: [1, 2, 3].map((n) => ({ id: `F${n}`, supported: true })) });
       if (sys(m).includes('팩트체크 리뷰어')) {
         const lines = [...usr(m).matchAll(/^(\d+)\. \(([^)]*)\) \[근거: [^\]]*\] (.*)$/gm)];
-        return JSON.stringify({ reviews: lines.map((l) => ({ i: Number(l[1]), sentence: l[3], cardIds: [], note: 'n', factual: true, verdict: 'supported', ...judge(l[3], l[2]) })) });
+        return JSON.stringify({ reviews: lines.map((l) => ({ i: Number(l[1]), sentence: l[3], cardIds: [], note: 'n', factual: true, noNewClaim: true, verdict: 'supported', ...judge(l[3], l[2]) })) });
       }
       if (sys(m).includes('고치는 중')) return fixer();
       // 문맥 이음(가지치기 뒤): 기본은 문단을 그대로 돌려준다(이음 동작 자체는 별도 테스트가 검증)
@@ -270,12 +270,11 @@ describe('verifyDraft — 제목·소제목·마커 규칙 (QA #2 #3 #6)', () =>
     expect(r.review.fixes[0].reasons.join()).toContain('마커가 없는');
     expect(r.draft.sections[0].paragraphs.flat().map((x) => x.text)).toEqual([good.text]);
   });
-  it('마커 문장 비율이 낮으면 discarded (최종 관문)', async () => {
+  it('마커 문장 비율이 낮아도(voice 문장이 많아도) 폐기하지 않는다 — 옛 0.35 비율 규칙 폐기(ai-social-source-grounded)', async () => {
     const ops = ['가', '나', '다'].map((n) => ({ text: `의견 ${n}이다.`, cardIds: [] }));
     const llm = llmWith((t) => (t === good.text ? {} : { factual: false }));
     const r = await verifyDraft(makeBundle(), draftOf([good, ...ops]), persona, { llm });
-    expect(r.status).toBe('discarded');
-    expect(r.reasons.join()).toContain('비율');
+    expect(r.status).toBe('passed');
   });
   it('finalGate: 출처 0개면 사유', () => {
     const cards = buildCardRefs(makeBundle());
@@ -317,14 +316,14 @@ describe('verifyDraft — 제목·소제목·마커 규칙 (QA #2 #3 #6)', () =>
     expect(stuck.review.fixes[0].reasons.join()).toContain('마커가 없는');
     expect(stuck.draft.sections[0].paragraphs.flat().map((x) => x.text)).toEqual([good.text]);
   });
-  it('존재하지 않는 카드 id만 단 문장은 인용 비율에 포함되지 않는다(#1)', async () => {
+  it('존재하지 않는 카드 id만 단 문장은 근거 문장으로 세지 않는다(#1) — 설명·의견(voice) 문장이 많아도 폐기하지 않는다', async () => {
     const ghosts = [1, 2].map((n) => ({ text: `의견 ${'가나'[n - 1]}이다.`, cardIds: ['F9'] }));
     const r = await verifyDraft(makeBundle(), draftOf([good, ...ghosts]), persona, { llm: llmWith((t) => (t === good.text ? {} : { factual: false })) });
-    expect(r.status).toBe('discarded');
-    expect(r.reasons.join()).toContain('1/3');
+    // 옛 규칙(마커 비율 0.35)은 1/3에서 폐기했지만, 새 규칙은 voice 문장 수로 폐기하지 않는다
+    expect(r.status).toBe('passed');
+    expect(r.draft.sections[0].paragraphs.flat().flatMap((x) => x.cardIds)).toEqual(['F1', 'F3']); // F9는 근거에서 빠진다
     const cards = buildCardRefs(makeBundle());
-    expect(finalGate(draftOf([good, ghosts[0]]), cards)).toEqual([]); // 1/2
-    expect(finalGate(draftOf([good, ...ghosts]), cards).join()).toContain('1/3');
+    expect(finalGate(draftOf([good, ...ghosts]), cards)).toEqual([]);
     expect(finalGate(draftOf([ghosts[0]]), cards).join()).toContain('출처');
   });
   it('마크다운 잔여가 있는 문장은 검증 흐름에서 위반 → 재작성되면 통과, 못 고치면 폐기(#3)', async () => {
@@ -339,22 +338,18 @@ describe('verifyDraft — 제목·소제목·마커 규칙 (QA #2 #3 #6)', () =>
     expect(stuck.review.fixes[0].reasons.join()).toContain('마크다운 잔여: 볼드/취소선');
     expect(stuck.draft.sections[0].paragraphs.flat().map((x) => x.text)).toEqual([good.text]); // 못 고친 문장은 삭제(마크다운 잔여가 본문에 남지 않는다)
   });
-  it('MIN_CITED_RATIO 경계(0.35): 1/2 통과, 1/3 폐기, 3/8 통과(#3)', async () => {
-    expect(MIN_CITED_RATIO).toBe(0.35);
+  it('finalGate: voice 문장이 많아도 폐기하지 않고, fact 문장 검증 통과 비율(MIN_FACT_PASS_RATIO)이 낮을 때만 폐기한다', async () => {
+    expect(MIN_FACT_PASS_RATIO).toBe(0.5);
     const op = (n: string) => ({ text: `의견 ${n}이다.`, cardIds: [] as string[] });
     const llm = llmWith((t) => (t === good.text ? {} : { factual: false }));
-    const half = await verifyDraft(makeBundle(), draftOf([good, op('가')]), persona, { llm });
-    expect(half.status).toBe('passed');
-    const below = await verifyDraft(makeBundle(), draftOf([good, op('가'), op('나')]), persona, { llm });
-    expect(below.status).toBe('discarded');
-    expect(below.reasons.join()).toContain('1/3');
+    const many = await verifyDraft(makeBundle(), draftOf([good, op('가'), op('나'), op('다'), op('라'), op('마'), op('바')]), persona, { llm });
+    expect(many.status).toBe('passed'); // 근거 문장 1개 + voice 6개
     const cards = buildCardRefs(makeBundle());
-    expect(finalGate(draftOf([good, op('가')]), cards)).toEqual([]);
-    expect(finalGate(draftOf([good, op('가'), op('나')]), cards).join()).toContain('비율');
-    expect(finalGate(draftOf([good, good, op('가'), op('나')]), cards)).toEqual([]); // 2/4
     const cited = (n: string) => ({ text: `사실 ${n}이다.`, cardIds: ['F1', 'F3'] });
-    expect(finalGate(draftOf([cited('가'), cited('나'), cited('다'), op('1'), op('2'), op('3'), op('4'), op('5')]), cards)).toEqual([]); // 3/8 = 0.375
-    expect(finalGate(draftOf([cited('가'), cited('나'), op('1'), op('2'), op('3'), op('4'), op('5'), op('6')]), cards).join()).toContain('비율'); // 2/8 = 0.25
+    const d = draftOf([cited('가'), cited('나'), op('1'), op('2')]);
+    expect(finalGate(d, cards, { factStats: { total: 4, failed: 2 } })).toEqual([]); // 2/4 = 0.5 통과
+    expect(finalGate(d, cards, { factStats: { total: 4, failed: 3 } }).join()).toContain('fact 문장 중 검증 통과 비율 1/4');
+    expect(finalGate(d, cards, { factStats: { total: 0, failed: 0 } })).toEqual([]); // fact 문장이 없으면 비율 검사 없음
   });
 });
 
@@ -365,7 +360,7 @@ describe('verifyDraft — 블로그 품질 개선(ai-social-blog-quality)', () =
       if (sys(m).includes('사실 확인 검수자')) return JSON.stringify({ results: [1, 2, 3].map((n) => ({ id: `F${n}`, supported: true })) });
       if (sys(m).includes('팩트체크 리뷰어')) {
         const lines = [...usr(m).matchAll(/^(\d+)\. \(([^)]*)\) \[근거: [^\]]*\] (.*)$/gm)];
-        return JSON.stringify({ reviews: lines.map((l) => ({ i: Number(l[1]), sentence: l[3], cardIds: [], note: 'n', factual: true, verdict: 'supported', ...judge(l[3]) })) });
+        return JSON.stringify({ reviews: lines.map((l) => ({ i: Number(l[1]), sentence: l[3], cardIds: [], note: 'n', factual: true, noNewClaim: true, verdict: 'supported', ...judge(l[3]) })) });
       }
       if (sys(m).includes('고치는 중')) return fixer(m);
       if (sys(m).includes('이어 쓰는 중')) return JSON.stringify({ action: 'rewrite', text: usr(m).split('[이을 문단]\n')[1]?.split('\n\n[사실 카드]')[0] ?? '' });
@@ -471,14 +466,14 @@ describe('verifyDraft — 블로그 품질 개선(ai-social-blog-quality)', () =
     );
     const r = await verifyDraft(makeBundle(), d([good, over]), persona, { llm });
     expect(r.status).toBe('passed');
-    expect(r.review.rounds).toBe(2);
+    expect(r.review.rounds).toBe(3); // 평가 + 고쳐 쓰기 2회 재판정(두 번째 수정에서 LLM이 삭제를 제안해도 근거 문제 문장은 가지치기 전에 지우지 않는다)
     expect(r.review.fixes).toHaveLength(2);
     expect(r.draft.sections[0].paragraphs.flat().map((s) => s.text)).toEqual([good.text]);
     // 제목 위반은 삭제할 수 없어 못 고치면 폐기
     const stuck = await verifyDraft(makeBundle(), d([good], '[Local LLM] 정리'), persona, { llm: llmWith(() => ({}), () => 'nope') });
     expect(stuck.status).toBe('discarded');
     expect(stuck.reasons.join()).toContain('머리표');
-    expect(stuck.review.rounds).toBe(2);
+    expect(stuck.review.rounds).toBe(3); // 제목 고쳐 쓰기도 최대 2회
   });
 });
 

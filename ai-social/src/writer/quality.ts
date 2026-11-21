@@ -263,6 +263,7 @@ export function polishDraft(input: Draft, opts: PolishOptions = {}): { draft: Dr
         const dup = kept.find((k) => !k.code && isNearDuplicate(k.text, s.text));
         if (dup) {
           for (const id of s.cardIds) if (!dup.cardIds.includes(id)) dup.cardIds.push(id);
+          for (const id of s.srcIds ?? []) if (!(dup.srcIds ?? []).includes(id)) dup.srcIds = [...(dup.srcIds ?? []), id];
           report.removedDuplicates.push({ removed: s.text, keptSimilarTo: dup.text });
           continue;
         }
@@ -517,6 +518,7 @@ export function mergeSemanticDuplicates(
       if (!isSemanticDuplicate(a, b, common, opts.bundleOf)) continue;
       if (opts.sectionOf && hasExtraFacts(a.text, b.text)) continue; // 뒤 문장에만 있는 사실이 있으면 지우지 않는 쪽이 안전
       for (const id of b.cardIds) if (!a.cardIds.includes(id)) a.cardIds.push(id);
+      for (const id of b.srcIds ?? []) if (!(a.srcIds ?? []).includes(id)) a.srcIds = [...(a.srcIds ?? []), id];
       const keepB = !opts.sectionOf && normForSim(b.text).length > normForSim(a.text).length;
       log.push({ removed: keepB ? a.text : b.text, keptSimilarTo: keepB ? b.text : a.text, ...(opts.sectionOf ? { scope: 'article' as const } : {}) });
       if (keepB) a.text = b.text;

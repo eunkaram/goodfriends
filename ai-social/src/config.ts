@@ -16,7 +16,11 @@ export const config = {
     // 글 1편(주제 선정~이미지)의 전체 데드라인(ms). 초과하면 abort하고 discarded('deadline').
     deadlineMs: intEnv('WRITER_DEADLINE_MS', 40 * 60 * 1000, 1000),
     // 글 1편에서 허용하는 LLM(chat·vision) 호출 수 상한. 상세한 글(사실 카드 추출 청크 8×출처 8, 검수 배치)을 위해 150→250. 초과하면 abort하고 discarded('llm-limit').
-    maxLlmCalls: intEnv('WRITER_MAX_LLM_CALLS', 250),
+    // 호출 수 근거: 원문 기반 검증은 리뷰 라운드가 최대 3번(고쳐 쓰기 2회+재판정)이고 병합·보강 호출이 더해진다 → 250→320.
+    maxLlmCalls: intEnv('WRITER_MAX_LLM_CALLS', 320),
+    // 프롬프트에 넣는 출처 원문 글자 수 상한: 출처당 / 합계. 합계 80000자는 한·영 혼합에서 약 40K 토큰 이내라 ctx 131072에 개요·본문·리뷰 프롬프트와 함께 들어간다.
+    sourceCharsPerSource: intEnv('WRITER_SOURCE_CHARS_PER_SOURCE', 16000, 500),
+    sourceCharsTotal: intEnv('WRITER_SOURCE_CHARS_TOTAL', 80000, 1000),
   },
   goodfriends: {
     baseUrl: process.env.GOODFRIENDS_BASE_URL || 'http://127.0.0.1:3011',

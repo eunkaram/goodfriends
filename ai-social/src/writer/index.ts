@@ -56,8 +56,8 @@ export async function writePost(
 
   const verified = await verifyDraft(bundle, draft, persona, { ...deps, style: verifyStyle });
   const cards = buildCardRefs(bundle);
-  const { body, usedUrls } = renderBody(verified.draft, cards);
-  const titleOf = new Map(bundle.facts.map((f) => [f.url, f.sourceTitle]));
+  const { body, usedUrls } = renderBody(verified.draft, cards, undefined, bundle.sources);
+  const titleOf = new Map([...bundle.sources.map((x) => [x.url, x.title] as const), ...bundle.facts.map((f) => [f.url, f.sourceTitle] as const)]);
   return {
     status: verified.status,
     title: verified.draft.title,

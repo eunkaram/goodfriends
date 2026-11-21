@@ -51,7 +51,7 @@ function llmWith(j: Judge = {}) {
       const lines = [...usr(m).matchAll(/^(\d+)\. \(([^)]*)\) \[근거: [^\]]*\](.*)$/gm)];
       return JSON.stringify({ reviews: lines.map((l) => {
         const text = l[3].replace(/^ \[카드 여러 장을 엮은 문장[^\]]*\]/, '').replace(/^ \[수정·이음으로 바뀐 문장[^\]]*\]/, '').trim();
-        return { i: Number(l[1]), sentence: text, cardIds: [], factual: true, verdict: 'supported', note: 'n', ...(j.review?.(text, l[3]) ?? {}) };
+        return { i: Number(l[1]), sentence: text, cardIds: [], factual: true, noNewClaim: true, verdict: 'supported', note: 'n', ...(j.review?.(text, l[3]) ?? {}) };
       }) });
     }
     if (sys(m).includes('고치는 중')) return (j.fixer ?? (() => JSON.stringify({ action: 'delete' })))(m);

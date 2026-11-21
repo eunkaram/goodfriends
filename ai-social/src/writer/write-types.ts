@@ -3,7 +3,8 @@
  * 사실 카드 id는 bundle.facts 인덱스 기반 "F1", "F2", … (1부터).
  */
 import type { ChatMessage, ChatOptions } from '../llm/llm-client.js';
-import type { FactCard, ResearchBundle } from './types.js';
+import { config } from '../config.js';
+import type { FactCard, ResearchBundle, ResearchSource } from './types.js';
 import { polishSentenceText, tidyText } from './quality.js';
 import { SOURCE_KIND_LABEL, detectSourceKind, type SourceKind } from './source-kind.js';
 
@@ -16,6 +17,59 @@ export interface WriterDeps {
   /** 일반 호출 타임아웃(ms). 기본 config.llm.longTimeoutMs 로 호출부에서 넘긴다. */
   timeoutMs?: number;
   log?: (msg: string) => void;
+  /** 프롬프트에 넣는 출처 원문 글자 수 상한(생략하면 config.writer.sourceChars*). */
+  sourceLimits?: SourceLimits;
+}
+
+export interface SourceLimits {
+  /** 출처 하나당 글자 상한 */
+  perSourceChars: number;
+  /** 모든 출처 합계 글자 상한(ctx 131072 토큰 안에 개요·글·리뷰 프롬프트가 들어가도록) */
+  totalChars: number;
+}
+
+export function resolveSourceLimits(l?: SourceLimits): SourceLimits {
+  return l ?? { perSourceChars: config.writer.sourceCharsPerSource, totalChars: config.writer.sourceCharsTotal };
+}
+
+/** "S3" → 3(출처 번호, 1부터). 형식이 아니면 null. */
+export function parseSourceNo(v: unknown): number | null {
+  const m = String(v ?? '').trim().match(/^[Ss]?(\d+)$/);
+  return m ? Number(m[1]) : null;
+}
+
+/** 원문 데이터 구분자(</원문>)를 본문 안에서 쓰지 못하게 무력화한다(프롬프트 주입 방어). */
+export function defang(text: string): string {
+  return text.replace(/<\/?\s*원문[^>]*>/g, ' ');
+}
+
+/**
+ * 출처 원문을 프롬프트에 넣는다. 번호는 bundle.sources 순서(S1부터)로 고정. 각 출처는 <원문 S#> … </원문>으로 감싸 "자료"로만 쓰게 한다.
+ * only가 있으면 그 번호의 출처만. 글자 수는 출처당 perSourceChars, 합계 totalChars(출처 수로 나눈 몫 이내)로 자른다.
+ */
+export function renderSourcesForPrompt(sources: ResearchSource[], limits?: SourceLimits, only?: Iterable<number>): string {
+  const lim = resolveSourceLimits(limits);
+  const pick = only ? new Set(only) : null;
+  const n = pick ? Math.max(1, [...pick].filter((k) => k >= 1 && k <= sources.length).length) : Math.max(1, sources.length);
+  const cap = Math.max(500, Math.min(lim.perSourceChars, Math.floor(lim.totalChars / n)));
+  const out: string[] = [];
+  sources.forEach((src, i) => {
+    if (pick && !pick.has(i + 1)) return;
+    const text = src.text.length > cap ? `${src.text.slice(0, cap)}\n…(이하 생략)` : src.text;
+    out.push(`<원문 S${i + 1} 제목="${defang(src.title).replace(/"/g, "'")}">\n${defang(text)}\n</원문>`);
+  });
+  return out.join('\n\n');
+}
+
+/** 인용 대조용 정규화: 글자·숫자만 남긴 소문자(마크다운 기호·공백·구두점 차이 무시). */
+export function normQuote(s: string): string {
+  return s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+}
+export const MIN_QUOTE_CHARS = 8;
+/** quote가 text에 실제로 있는가(정규화 후 포함). 너무 짧은 quote(8자 미만)는 증거로 인정하지 않는다. */
+export function quoteInText(quote: string, text: string): boolean {
+  const q = normQuote(quote);
+  return q.length >= MIN_QUOTE_CHARS && normQuote(text).includes(q);
 }
 
 export interface CardRef {
@@ -77,7 +131,7 @@ export function renderCardsForPrompt(cards: CardRef[]): string {
   return cards
     .map(
       (c) =>
-        `[${c.id}] 주장: ${c.card.claim}\n<원문>${c.card.quote}</원문>\n출처: ${c.card.sourceTitle}${
+        `[${c.id}] 주장: ${defang(c.card.claim)}\n<원문>${defang(c.card.quote)}</원문>\n출처: ${defang(c.card.sourceTitle)}${
           c.card.publishedAt ? ` (${c.card.publishedAt.slice(0, 10)})` : ''
         }${c.sourceKind ? ` [출처 종류: ${SOURCE_KIND_LABEL[c.sourceKind]}]` : ''}`
     )
@@ -90,6 +144,8 @@ export interface DraftSentence {
   text: string;
   /** 이 문장의 근거 카드 id (내부 마커에서 추출, 최종 출력에는 없다) */
   cardIds: string[];
+  /** 원문 직접 근거 출처 번호(내부 마커 [S2] → "S2"). 카드 없이 출처 원문을 직접 근거로 삼은 문장. 없으면 생략. */
+  srcIds?: string[];
   /**
    * 설치·실행 명령 줄(`$ 명령` 형태). 평문 본문에서 한 줄 문단으로 그대로 보여 준다(백틱·마침표·URL 제거 없이).
    * 원문(근거 카드의 출처 텍스트)에 있는 명령만 허용한다 — verify가 글자 그대로 대조한다.
@@ -104,7 +160,7 @@ export interface DraftSentence {
     original: string;
     added: string[];
     /** 되돌릴 수 있는 원래 문장(수정·이음 전, 위반으로 판정되지 않았고 지시어로 시작하지 않는 것). 없으면 그 문장만 삭제한다. */
-    restore?: { text: string; cardIds: string[] };
+    restore?: { text: string; cardIds: string[]; srcIds?: string[] };
   };
 }
 
@@ -123,7 +179,7 @@ export interface Draft {
   sections: DraftSection[];
 }
 
-const MARKER_RE = /\[[Ff](\d+)\]/g;
+const MARKER_RE = /\[([FfSs])(\d+)\]/g;
 const URL_RE = /https?:\/\/[^\s<>"]+/g;
 
 const ABBREV_RE = /\b(?:e\.g|i\.e|vs|etc|cf|approx|et al|mr|mrs|ms|dr|no|fig)\./gi;
@@ -135,13 +191,13 @@ const DOT_PLACEHOLDER = '\u0001';
  * 줄바꿈은 문장 경계다(줄마다 따로 분리 — 다음 줄의 마커가 앞 줄의 근거로 번지지 않게). 마커만 있는 줄은 앞 문장에 붙는다.
  * e.g. / i.e. / vs. 같은 약어의 마침표에서는 문장을 자르지 않는다.
  */
-export function parseSectionText(raw: string, allowed: Set<string>, opts: MarkdownOpts = {}): DraftSentence[][] {
+export function parseSectionText(raw: string, allowed: Set<string>, opts: MarkdownOpts & { allowedSources?: Set<string> } = {}): DraftSentence[][] {
   const paragraphs: DraftSentence[][] = [];
   for (const para of raw.replace(/\r/g, '').split(/\n\s*\n/)) {
     let sentences: DraftSentence[] = [];
     for (const rawLine of para.split('\n')) {
       // 명령 줄: "$ 명령 [F3]" — 그대로 한 줄 문단으로 보존한다(원문 대조는 verify).
-      const cmd = parseCommandLine(rawLine, allowed);
+      const cmd = parseCommandLine(rawLine, allowed, opts.allowedSources);
       if (cmd) {
         if (sentences.length > 0) paragraphs.push(sentences);
         paragraphs.push([cmd]);
@@ -151,25 +207,36 @@ export function parseSectionText(raw: string, allowed: Set<string>, opts: Markdo
       const line = cleanMarkdownLine(rawLine, opts);
       if (!line) continue;
       const protectedLine = line.replace(ABBREV_RE, (m) => m.replace(/\./g, DOT_PLACEHOLDER));
-      const re = /.+?(?:[.!?]["')」”]?|$)(?:\s*\[[Ff]\d+\])*(?=\s|$)/gs;
+      const re = /.+?(?:[.!?]["')」”]?|$)(?:\s*\[[FfSs]\d+\])*(?=\s|$)/gs;
       for (const m of protectedLine.matchAll(re)) {
         const chunk = m[0];
-        const ids: string[] = [];
-        for (const mm of chunk.matchAll(MARKER_RE)) {
-          const id = `F${Number(mm[1])}`;
-          if (allowed.has(id) && !ids.includes(id)) ids.push(id);
-        }
+        const { ids, srcs } = collectMarkers(chunk, allowed, opts.allowedSources);
         const text = tidyText(chunk.replace(MARKER_RE, '').replace(URL_RE, '').replace(/\s+/g, ' ').replaceAll(DOT_PLACEHOLDER, '.'));
-        if (text) sentences.push({ text, cardIds: ids });
-        else if (ids.length && sentences.length) {
+        if (text) sentences.push({ text, cardIds: ids, ...(srcs.length ? { srcIds: srcs } : {}) });
+        else if ((ids.length || srcs.length) && sentences.length) {
           const prev = sentences[sentences.length - 1];
           for (const id of ids) if (!prev.cardIds.includes(id)) prev.cardIds.push(id);
+          if (srcs.length) prev.srcIds = [...new Set([...(prev.srcIds ?? []), ...srcs])];
         }
       }
     }
     if (sentences.length > 0) paragraphs.push(sentences);
   }
   return paragraphs;
+}
+
+/** 문장 조각의 [F3]·[S2] 마커 → 허용된 카드 id / 출처 id(중복 제거). */
+function collectMarkers(chunk: string, allowed: Set<string>, allowedSources?: Set<string>): { ids: string[]; srcs: string[] } {
+  const ids: string[] = [];
+  const srcs: string[] = [];
+  for (const mm of chunk.matchAll(MARKER_RE)) {
+    const isSrc = mm[1].toUpperCase() === 'S';
+    const id = `${isSrc ? 'S' : 'F'}${Number(mm[2])}`;
+    if (isSrc) {
+      if (allowedSources?.has(id) && !srcs.includes(id)) srcs.push(id);
+    } else if (allowed.has(id) && !ids.includes(id)) ids.push(id);
+  }
+  return { ids, srcs };
 }
 
 /** 문단 하나에 넣는 문장 수 상한. 사람 블로그는 문단이 1~3문장이다(조사: 한 줄 문단도 자주). */
@@ -200,17 +267,13 @@ export function splitLongParagraphs(paragraphs: DraftSentence[][], max = MAX_PAR
 }
 
 /** `$ 명령 [F3]` 한 줄 → 명령 문장(마커는 cardIds로). 명령 줄이 아니면 null. 백틱은 걷어내지만 URL·마침표는 보존한다. */
-export function parseCommandLine(rawLine: string, allowed: Set<string>): DraftSentence | null {
-  const m = /^\s*(?:`{1,3})?\$\s+(\S.*?)\s*(?:`{1,3})?\s*((?:\[[Ff]\d+\]\s*)*)$/.exec(rawLine);
+export function parseCommandLine(rawLine: string, allowed: Set<string>, allowedSources?: Set<string>): DraftSentence | null {
+  const m = /^\s*(?:`{1,3})?\$\s+(\S.*?)\s*(?:`{1,3})?\s*((?:\[[FfSs]\d+\]\s*)*)$/.exec(rawLine);
   if (!m) return null;
-  const ids: string[] = [];
-  for (const mm of m[2].matchAll(MARKER_RE)) {
-    const id = `F${Number(mm[1])}`;
-    if (allowed.has(id) && !ids.includes(id)) ids.push(id);
-  }
+  const { ids, srcs } = collectMarkers(m[2], allowed, allowedSources);
   const cmd = m[1].replace(/`/g, '').replace(MARKER_RE, '').replace(/\s+/g, ' ').trim();
   if (!cmd) return null;
-  return { text: `$ ${cmd}`, cardIds: ids, code: true };
+  return { text: `$ ${cmd}`, cardIds: ids, ...(srcs.length ? { srcIds: srcs } : {}), code: true };
 }
 
 /** 줄 단위 마크다운·HTML 제거: 헤더, 불릿, 번호 목록, 인용, 표, 링크 `[텍스트](url)`, 볼드/이탤릭/취소선/백틱, HTML 태그. */
@@ -250,7 +313,7 @@ export function findMarkdownResidue(text: string, opts: MarkdownOpts = {}): stri
   if (/^\|.*\|$/.test(t)) found.push('표');
   if (/<\/?[a-z][^>]*>/i.test(t)) found.push('HTML 태그');
   if (/(?<![\w*])\*(?!\s)[^*\n]+?\*(?![\w*])/.test(t)) found.push('기울임');
-  if (/\[[Ff]\d+\]/.test(t)) found.push('내부 마커');
+  if (/\[[FfSs]\d+\]/.test(t)) found.push('내부 마커');
   return found;
 }
 
@@ -289,8 +352,11 @@ export function renderBody(
   draft: Draft,
   cards: Map<string, CardRef>,
   /** 섹션 인덱스 → 그 섹션 마지막 문단 뒤에 넣을 이미지(없으면 본문 불변) */
-  images?: Map<number, BodyImage>
+  images?: Map<number, BodyImage>,
+  /** [S#] 마커의 출처(bundle.sources). 없으면 [S#] 근거는 참고 목록에 올리지 않는다. */
+  sources?: ResearchSource[]
 ): { body: string; usedUrls: string[] } {
+  const srcUrl = (id: string): string | undefined => sources?.[(parseSourceNo(id) ?? 0) - 1]?.url;
   const blocks: string[] = [];
   const counts = new Map<string, number>();
   const firstSeen = new Map<string, number>();
@@ -300,8 +366,7 @@ export function renderBody(
     for (const para of sec.paragraphs) {
       blocks.push(para.map((s) => (s.code ? s.text : polishSentenceText(s.text))).join(' '));
       for (const s of para) {
-        for (const id of s.cardIds) {
-          const url = cards.get(id)?.card.url;
+        for (const url of [...s.cardIds.map((id) => cards.get(id)?.card.url), ...(s.srcIds ?? []).map(srcUrl)]) {
           if (!url) continue;
           counts.set(url, (counts.get(url) ?? 0) + 1);
           if (!firstSeen.has(url)) firstSeen.set(url, order++);
@@ -321,6 +386,7 @@ export function renderBody(
   if (usedUrls.length > 0) {
     const titleOf = new Map<string, string>();
     for (const c of cards.values()) if (!titleOf.has(c.card.url)) titleOf.set(c.card.url, c.card.sourceTitle);
+    for (const src of sources ?? []) if (!titleOf.has(src.url)) titleOf.set(src.url, src.title);
     const lines = usedUrls.map((u) => {
       const t = cleanSourceName(titleOf.get(u) ?? '');
       return t ? `- ${t} ${u}` : `- ${u}`;

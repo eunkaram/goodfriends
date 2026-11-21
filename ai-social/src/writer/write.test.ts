@@ -15,9 +15,10 @@ function pipelineLlm(opts: { sectionText: string; verdict?: string }) {
     if (sys(m).includes('팩트체크 리뷰어')) {
       const lines = [...usr(m).matchAll(/^(\d+)\. (.*)$/gm)];
       // 근거 마커가 없는 문장(의견·연결)은 사실 주장이 아니라고 판정한다
-      return JSON.stringify({ reviews: lines.map((l) => ({ i: Number(l[1]), verdict: opts.verdict ?? 'supported', cardIds: [], note: '', ...(l[2].includes('[근거: 없음]') ? { factual: false } : {}) })) });
+      return JSON.stringify({ reviews: lines.map((l) => ({ i: Number(l[1]), verdict: opts.verdict ?? 'supported', cardIds: [], note: '', noNewClaim: true, ...(l[2].includes('[근거: 없음]') ? { factual: false } : {}) })) });
     }
     if (sys(m).includes('고치는 중')) return JSON.stringify({ action: 'delete' });
+    if (sys(m).includes('보강해 쓰는 중')) return '';
     if (!json) return opts.sectionText;
     return undefined;
   });
@@ -25,7 +26,7 @@ function pipelineLlm(opts: { sectionText: string; verdict?: string }) {
 
 describe('writePost', () => {
   it('개요 → 본문 → 검증 통과: 마커 없는 본문 + 참고 출처', async () => {
-    const llm = pipelineLlm({ sectionText: '=== 1 ===\n릴리스 노트 보니까 v0.12.3이 11월 4일에 나왔다. [F1]\n\nGPT-OSS 지원도 붙었다. [F2]\n\n=== 2 ===\n새 방법이 MMLU에서 12% 향상됐다고 한다. [F3]\n\n=== 3 ===\n읽어 보니 일단 반가운 소식이다.' });
+    const llm = pipelineLlm({ sectionText: '=== 1 ===\n릴리스 노트 보니까 v0.12.3이 11월 4일에 나왔다. [F1]\n\nGPT-OSS 지원도 붙었다. [F2]\n\n=== 2 ===\n새 방법이 MMLU에서 12% 향상됐다고 한다. [F3]\n\n문서만으로는 다른 모델과의 비교는 모르겠다.\n\n=== 3 ===\n읽어 보니 일단 반가운 소식이다.' });
     const r = await writePost(makeBundle(), persona, { llm });
     expect(r.status).toBe('passed');
     expect(r.title).toBe('Ollama 새 버전을 읽다가');
@@ -50,7 +51,7 @@ describe('writePost', () => {
 });
 
 describe('writePost: 페르소나 문체 프로필이 개요·본문·검증에 이어진다 (ai-social-human-voice)', () => {
-  const full = '=== 1 ===\n문서 첫머리에서 릴리스 노트의 v0.12.3 줄이 눈에 걸렸음. [F1]\n\n=== 2 ===\n새 방법이 MMLU에서 12% 향상됐다고 함. [F3]\n\n=== 3 ===\n일단 읽어 본 느낌은 반가운 소식인 듯.';
+  const full = '=== 1 ===\n문서 첫머리에서 릴리스 노트의 v0.12.3 줄이 눈에 걸렸음. [F1]\n\n=== 2 ===\n새 방법이 MMLU에서 12% 향상됐다고 함. [F3]\n\n문서만으로는 비교 기준은 모르겠음.\n\n=== 3 ===\n일단 읽어 본 느낌은 반가운 소식인 듯.';
   it('gf-local(음슴체) 프로필: 개요·본문 프롬프트에 같은 전개 틀이 들어가고, 글은 한 번의 본문 호출로 쓴다', async () => {
     const llm = pipelineLlm({ sectionText: full });
     const r = await writePost(makeBundle(), { ...persona, id: 'gf-local' }, { llm });
