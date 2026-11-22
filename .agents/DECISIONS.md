@@ -29,3 +29,5 @@
 - 2026-11-21 ai-social-manual-repeat-2: QA PASS(낮음 3: 사유 문구 70자 요약 절단, 겹침 출처 구분 없음, CLI는 원래 recentTexts 없음). 수용.
 - 2026-11-21 ai-social-grounded-polish: Bryan "남은 문제를 이어서" 승인. START=4d164d1 (01ede1f 뒤에 다른 세션의 bind 커밋 4d164d1이 있음 — 이 작업 범위 아님)
 - 2026-11-21 ai-social-grounded-polish: 1회차 FAIL(soft 위반이 delete 응답으로 삭제·폐기, 부재·영어 섞임 정규식 오탐) → 2회차 PASS(낮음 6: '필요 없습니다' 류 문서 부정 사실 오탐→과잉 삭제, 라운드 중 병합 되돌림 없음, article 출처 있으면 '관련 보도' 허용, rounds 4 가능). 모두 과잉 거절·정보 손실 쪽이라 수용.
+- 2026-11-22 ai-social-voice-dedup: Bryan "1번 한번더 고쳐" 승인. START=112cb10
+- 2026-11-22 ai-social-voice-dedup: 1회차 FAIL(delete 강등 검사가 조건 2개 이상에서 collapse로 뚫림) → 2회차 PASS(낮음 4: 병합 거절 시 중복 잔존 기록 없음, rounds 증분, 어휘 휴리스틱 오탐 여지 — 모두 보수적). 수용.

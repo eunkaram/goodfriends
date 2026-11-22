@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import { englishMixReasons, translationeseReasons, findAbsenceClaim } from './quality.js';
 import { attributionViolations, usedSourceKinds } from './source-kind.js';
-import { mergeLosses, extractQualifiers, verifyDraft, buildReviewerPrompts, finalGate, parseReviewerResponse, machineCheck, lostQualifiers, parseDuplicateGroups } from './verify.js';
+import { voiceDupCandidates, conditionLinksAdded, parseVoiceDupJudgement, mergeLosses, extractQualifiers, verifyDraft, buildReviewerPrompts, finalGate, parseReviewerResponse, machineCheck, lostQualifiers, parseDuplicateGroups } from './verify.js';
 import { composeDraft, buildComposeUserPrompt, buildComposeSystemPrompt } from './compose.js';
 import { generateOutline } from './outline.js';
 import { extractConstraintSentences, renderConstraintBlock } from './write-types.js';
@@ -73,6 +73,8 @@ interface Judge {
   dedup?: (m: any) => string;
   /** 정의 문장 판정·보강(ai-social-grounded-polish): 기본은 정의 문장이 이미 있다는 응답 */
   definer?: (m: any) => string;
+  /** voice 재진술 판정(ai-social-voice-dedup): 기본은 빈 results */
+  voiceDup?: (m: any) => string;
 }
 function llmWith(j: Judge = {}) {
   return mockLlm((m) => {
@@ -91,6 +93,7 @@ function llmWith(j: Judge = {}) {
     if (sys(m).includes('고치는 중')) return (j.fixer ?? (() => JSON.stringify({ action: 'delete' })))(m);
     if (sys(m).includes('하나로 병합하는 중')) return (j.merger ?? (() => 'nope'))(m);
     if (sys(m).includes('이어 쓰는 중')) return JSON.stringify({ action: 'rewrite', text: usr(m).split('[이을 문단]\n')[1]?.split('\n\n[사실 카드]')[0] ?? '' });
+    if (sys(m).includes('재진술 검수자')) return (j.voiceDup ?? (() => JSON.stringify({ results: [] })))(m);
     if (sys(m).includes('중복 검수자')) return (j.dedup ?? (() => JSON.stringify({ groups: [] })))(m);
     if (sys(m).includes('보강해 쓰는 중')) return (j.reinforcer ?? (() => ''))(m);
     return undefined;
@@ -919,5 +922,175 @@ describe('ai-social-grounded-polish', () => {
       expect(flat(r.draft)).not.toContain(MERGED);
       expect(r.review.merges).toBeUndefined();
     });
+  });
+});
+
+describe('ai-social-voice-dedup', () => {
+  const FA = '팀원 컴퓨터는 기본적으로 n0의 주소 조회로 서로를 찾습니다.';
+  const FB = '오프라인인 수신자에게 보낸 메시지는 대기하다가 상대가 돌아오면 전송됩니다.';
+  const FC = '팀원만 연결할 수 있고 컴퓨터는 자기 주인만 대변할 수 있습니다.';
+  const VA = '릴레이 의존성과 주소 조회는 프라이버시를 중시하는 팀에게 확인이 필요한 부분입니다.';
+  const VB = '기본 주소 조회와 릴레이 의존성은 프라이버시가 엄격한 환경에서 확인이 필요한 부분입니다.';
+  const VC = '팀원만 연결할 수 있고 컴퓨터는 자기 주인만 대변할 수 있다는 점은 누가 어디까지 말할 수 있는지 책임 범위를 분명히 나눕니다.';
+  const C1 = '릴레이 의존성과 주소 조회는 프라이버시 확인이 필요하다고 판단합니다.';
+  const C2 = '주소 조회와 릴레이 의존성 확인이 필요한 부분이라는 점은 직접 확인해야 합니다.';
+  const C3 = '최종 판단은 직접 문서를 읽어 보는 사람의 몫입니다.';
+  const MERGED = '팀원만 연결할 수 있고 컴퓨터는 자기 주인만 대변할 수 있어서 누가 어디까지 말할 수 있는지 책임 범위가 분명히 나뉩니다.';
+  const table: Record<string, Rv> = {
+    ...DEF_RV,
+    [FA]: { quote: 'computers finding each other through the address lookup of n0', sourceId: 'S1' },
+    [FB]: { quote: "Messages to someone offline wait and go out when they're back.", sourceId: 'S1' },
+    [FC]: { quote: 'Only team members can connect, and a computer can only speak for its own person.', sourceId: 'S1' },
+    [MERGED]: { quote: 'Only team members can connect, and a computer can only speak for its own person.', sourceId: 'S1' },
+  };
+  const secs = () => [
+    [[S(DEF, ['S1']), S(BLOG_FACT, ['S2'])]],
+    [[S(FA, ['S1']), S(FB, ['S1'])], [S(VA)], [S(FC, ['S1'])], [S(VB), S(VC)]],
+    [[S(C1)], [S(C2), S(C3)]],
+  ];
+  const roles = [{ role: 'intro' }, { role: 'tradeoff' }, { role: 'opinion' }];
+  const judge = (verdicts: Record<string, 'delete' | 'merge' | 'keep'>) => (m: any) => {
+    const lines = [...usr(m).matchAll(/^(\d+)\.\nA: (.*)\nB: (.*)$/gm)];
+    return JSON.stringify({ results: lines.map((l) => ({ id: Number(l[1]), action: verdicts[l[3]] ?? 'keep' })) });
+  };
+
+  it('후보: 핵심어가 겹치는 voice만 고르고, 결론의 첫 요약 문장은 후보에서 뺀다', () => {
+    const d = draftOf(secs(), roles);
+    const texts = voiceDupCandidates(d).map((x) => d.sections[x.later.s].paragraphs[x.later.p][x.later.q].text);
+    expect(texts).toContain(VB);
+    expect(texts).toContain(VC);
+    expect(texts).toContain(C2);
+    expect(texts).not.toContain(C1); // 결론 요약 1문장 허용
+    expect(texts).not.toContain(C3);
+  });
+
+  it('재진술은 삭제, 새 해석이 있는 voice는 앞 문장에 병합(사실 보존), 결론 요약 1문장은 유지', async () => {
+    const llm = llmWith({
+      table,
+      voiceDup: judge({ [VB]: 'delete', [VC]: 'merge', [C2]: 'delete' }),
+      merger: () => JSON.stringify({ action: 'rewrite', text: `${MERGED} [S1]` }),
+    });
+    const r = await run(draftOf(secs(), roles), llm);
+    expect(r.status).toBe('passed');
+    const out = flat(r.draft);
+    expect(out).not.toContain(VB);
+    expect(out).not.toContain(C2);
+    expect(out).not.toContain(VC);
+    expect(out).not.toContain(FC);
+    expect(out).toContain(MERGED);
+    expect(out).toContain(VA);
+    expect(out).toContain(C1);
+    expect(out).toContain(C3);
+    expect(r.review.voiceDedup!.map((x) => x.action).sort()).toEqual(['delete', 'delete', 'merge']);
+  });
+
+  it('병합문이 재평가를 통과 못 하면 병합을 되돌려 원 문장 유지(삭제 판정은 그대로)', async () => {
+    const bad: Record<string, Rv> = { ...table, [MERGED]: { verdict: 'unsupported', quote: 'nope nope', sourceId: 'S1' } };
+    const llm = llmWith({
+      table: bad,
+      voiceDup: judge({ [VB]: 'delete', [VC]: 'merge' }),
+      merger: () => JSON.stringify({ action: 'rewrite', text: `${MERGED} [S1]` }),
+    });
+    const r = await run(draftOf(secs(), roles), llm);
+    expect(r.status).toBe('passed');
+    const out = flat(r.draft);
+    expect(out).toContain(FC);
+    expect(out).toContain(VC);
+    expect(out).not.toContain(MERGED);
+    expect(out).not.toContain(VB);
+  });
+
+  it('병합문이 원 문장에 없던 조건 연결("~해도")을 만들면 거절하고 원 문장을 둔다', async () => {
+    const cond = '팀원만 연결할 수 있어도 컴퓨터는 자기 주인만 대변하고 책임 범위를 나눕니다.';
+    expect(conditionLinksAdded([FC, VC], cond)).toEqual(['~해도 0→1']);
+    expect(conditionLinksAdded([FC, VC], MERGED)).toEqual([]);
+    expect(conditionLinksAdded([FC, VC], '자체 릴레이를 운영해도 보고서는 계정과 연결됩니다.').length).toBeGreaterThan(0);
+    const llm = llmWith({
+      table: { ...table, [cond]: table[MERGED] },
+      voiceDup: judge({ [VC]: 'merge' }),
+      merger: () => JSON.stringify({ action: 'rewrite', text: `${cond} [S1]` }),
+    });
+    const r = await run(draftOf(secs(), roles), llm);
+    expect(flat(r.draft)).toContain(FC);
+    expect(flat(r.draft)).toContain(VC);
+    expect(flat(r.draft)).not.toContain(cond);
+  });
+
+  it('삭제하면 수치·이름이 빠지는 재진술은 삭제 대신 병합으로 바뀐다', async () => {
+    const A = '라이선스는 MIT 또는 Apache-2.0입니다.';
+    const B = '라이선스는 MIT 또는 Apache-2.0 중에서만 고를 수 있어 부담이 적습니다.';
+    const M = '라이선스는 MIT 또는 Apache-2.0이고 그중에서만 고를 수 있어 부담이 적습니다.';
+    const llm = llmWith({
+      table: { ...table, [A]: { quote: 'MIT OR Apache-2.0', sourceId: 'S1' }, [M]: { quote: 'MIT OR Apache-2.0', sourceId: 'S1' } },
+      voiceDup: judge({ [B]: 'delete' }),
+      merger: () => JSON.stringify({ action: 'rewrite', text: `${M} [S1]` }),
+    });
+    const r = await run(draftOf([[[S(DEF, ['S1']), S(BLOG_FACT, ['S2'])]], [[S(A, ['S1'])], [S(B)], [S(FB, ['S1'])], [S('저는 이 부분을 가장 마지막에 따져 보고 싶습니다.')]], [[S(C3)]]], roles), llm);
+    expect(flat(r.draft)).not.toContain(B);
+    expect(r.review.voiceDedup?.some((x) => x.action === 'merge')).toBe(true);
+  });
+
+  it('역할 보호: tradeoff·opinion 섹션의 마지막 voice 문장은 같은 요지여도 지우지 않는다', async () => {
+    const V = '주소 조회 의존성은 프라이버시를 중시하는 팀에게 확인이 필요한 부분입니다.';
+    const OP = '릴레이 의존성과 주소 조회 프라이버시 확인이 필요한 부분이라고 봅니다.';
+    const llm = llmWith({ table, voiceDup: judge({ [V]: 'delete', [OP]: 'delete' }) });
+    const r = await run(draftOf([[[S(DEF, ['S1'])]], [[S(FA, ['S1']), S(V)]], [[S(OP)]]], roles), llm);
+    expect(flat(r.draft)).toContain(V);
+    expect(flat(r.draft)).toContain(OP);
+  });
+
+  it('판정 응답이 깨지면 변경 없음 / 파서', async () => {
+    const llm = llmWith({ table, voiceDup: () => 'garbage' });
+    const r = await run(draftOf(secs(), roles), llm);
+    expect(flat(r.draft)).toContain(VB);
+    expect(r.review.voiceDedup).toBeUndefined();
+    expect(parseVoiceDupJudgement('{"results":[{"id":1,"action":"delete"},{"id":2,"action":"keep"},{"id":9,"action":"merge"}]}', 3)).toEqual(new Map([[1, 'delete']]));
+    expect(parseVoiceDupJudgement('x', 3)).toBeNull();
+  });
+
+  it('회차2 #1: delete 판정이어도 뒤 문장에만 있는 두 번째 조건이 있으면 병합으로 강등(삭제 안 함)', async () => {
+    const A = '릴레이 의존성이 있으면 확인이 필요합니다.';
+    const B = '릴레이 의존성이 있으면 확인이 필요하고, 오프라인이면 더 신경 써야 합니다.';
+    expect(mergeLosses([B], A, { collapse: false }).length).toBeGreaterThan(0);
+    expect(mergeLosses([B], A).length).toBe(0); // collapse 기본은 통과(병합용)
+    const M = '릴레이 의존성이 있으면 확인이 필요하고 오프라인이면 더 신경 써야 합니다.';
+    const llm = llmWith({
+      table: { ...table, [M]: {} },
+      voiceDup: judge({ [B]: 'delete' }),
+      merger: () => JSON.stringify({ action: 'rewrite', text: M }),
+    });
+    const r = await run(draftOf([[[S(DEF, ['S1']), S(BLOG_FACT, ['S2'])]], [[S(FA, ['S1'])], [S(A)], [S(B)], [S('저는 이 부분을 가장 마지막에 따져 보고 싶습니다.')]], [[S(C3)]]], roles), llm);
+    expect(r.review.voiceDedup?.map((x) => x.action)).toEqual(['merge']);
+    expect(flat(r.draft)).toContain(M);
+    expect(flat(r.draft)).not.toContain(B);
+  });
+
+  it('회차2 #2: 일반 ~면 조건 추가도 검출하고 화면·측면 같은 낱말은 오탐하지 않는다', () => {
+    expect(conditionLinksAdded(['릴레이는 암호화된 바이트만 봅니다.'], '릴레이를 쓰면 암호화된 바이트만 봅니다.').length).toBeGreaterThan(0);
+    expect(conditionLinksAdded(['용량이 많으면 느립니다.'], '용량이 많으면 느리고 작으면 빠릅니다.').length).toBeGreaterThan(0);
+    expect(conditionLinksAdded(['릴레이는 안전합니다.'], '화면과 측면에서 릴레이는 안전합니다.')).toEqual([]);
+    expect(conditionLinksAdded(['릴레이를 쓰면 안전합니다.'], '릴레이를 쓰면 안전합니다.')).toEqual([]);
+  });
+
+  it('회차2 #3/#4: 병합으로 인덱스가 밀려도 계획한 문장이 삭제되고 표식이 남지 않으며, 되돌린 병합은 rounds를 늘리지 않는다', async () => {
+    const llm = llmWith({
+      table,
+      voiceDup: judge({ [VB]: 'delete', [VC]: 'merge' }),
+      merger: () => JSON.stringify({ action: 'rewrite', text: `${MERGED} [S1]` }),
+    });
+    const r = await run(draftOf(secs(), roles), llm);
+    expect(JSON.stringify(r.draft)).not.toContain('__ddId');
+    expect(flat(r.draft)).toContain(MERGED);
+    expect(flat(r.draft)).not.toContain(VB);
+    const bad: Record<string, Rv> = { ...table, [MERGED]: { verdict: 'unsupported', quote: 'nope nope', sourceId: 'S1' } };
+    const base = await run(draftOf(secs(), roles), llmWith({ table: bad }));
+    const reverted = await run(draftOf(secs(), roles), llmWith({ table: bad, voiceDup: judge({ [VC]: 'merge' }), merger: () => JSON.stringify({ action: 'rewrite', text: `${MERGED} [S1]` }) }));
+    expect(reverted.review.rounds).toBe(base.review.rounds);
+  });
+
+  it('LLM 호출: 후보가 없으면 재진술 판정 호출이 없다', async () => {
+    const llm = llmWith({ table: DEF_RV });
+    await run(draftOf([[[S(DEF, ['S1'])]], [[S(BLOG_FACT, ['S2'])]]]), llm);
+    expect(llm.calls.filter((c) => sys(c.messages).includes('재진술 검수자'))).toHaveLength(0);
   });
 });
