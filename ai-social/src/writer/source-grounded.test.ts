@@ -1,8 +1,9 @@
 /** ai-social-source-grounded: 원문 전체 기반 작성·대조 검증, 고쳐 쓰기(삭제 대신), 의미 중복 병합, 조건 범위, 의견·한계 보강 (LLM·네트워크 모킹) */
 import { describe, it, expect } from 'vitest';
-import { verifyDraft, buildReviewerPrompts, finalGate, parseReviewerResponse } from './verify.js';
+import { mergeLosses, extractQualifiers, verifyDraft, buildReviewerPrompts, finalGate, parseReviewerResponse, machineCheck, lostQualifiers, parseDuplicateGroups } from './verify.js';
 import { composeDraft, buildComposeUserPrompt, buildComposeSystemPrompt } from './compose.js';
 import { generateOutline } from './outline.js';
+import { extractConstraintSentences, renderConstraintBlock } from './write-types.js';
 import { buildCardRefs, parseSectionText, quoteInText, renderBody, renderSourcesForPrompt, findMarkdownResidue, type Draft, type DraftSentence } from './write-types.js';
 import { mockLlm, persona, sys, usr } from './write-fixtures.js';
 import { getBlogStyle } from '../personas/blog-styles.js';
@@ -66,6 +67,8 @@ interface Judge {
   fixer?: (m: any) => string;
   merger?: (m: any) => string;
   reinforcer?: (m: any) => string;
+  /** 섹션 중복 판정: 섹션 문장 목록 프롬프트 → JSON */
+  dedup?: (m: any) => string;
 }
 function llmWith(j: Judge = {}) {
   return mockLlm((m) => {
@@ -82,6 +85,8 @@ function llmWith(j: Judge = {}) {
     }
     if (sys(m).includes('고치는 중')) return (j.fixer ?? (() => JSON.stringify({ action: 'delete' })))(m);
     if (sys(m).includes('하나로 병합하는 중')) return (j.merger ?? (() => 'nope'))(m);
+    if (sys(m).includes('이어 쓰는 중')) return JSON.stringify({ action: 'rewrite', text: usr(m).split('[이을 문단]\n')[1]?.split('\n\n[사실 카드]')[0] ?? '' });
+    if (sys(m).includes('중복 검수자')) return (j.dedup ?? (() => JSON.stringify({ groups: [] })))(m);
     if (sys(m).includes('보강해 쓰는 중')) return (j.reinforcer ?? (() => ''))(m);
     return undefined;
   });
@@ -178,7 +183,7 @@ describe('c) 같은 사실 3회 반복 → 1문장으로 병합(추가 사실 �
   const A = '팀원 컴퓨터끼리는 iroh로 직접 연결됩니다.';
   const B = '같은 와이파이는 물론 인터넷 너머에서도 직접 이어집니다.';
   const C = '직접 연결이 안 되면 릴레이를 거치지만 릴레이는 암호화된 바이트만 봅니다.';
-  const MERGED = '팀원 컴퓨터끼리는 iroh로 직접 연결되고, 안 되면 릴레이를 거치지만 릴레이는 암호화된 바이트만 봅니다.';
+  const MERGED = '팀원 컴퓨터끼리는 같은 와이파이든 인터넷 너머든 iroh로 직접 연결되고, 안 되면 릴레이를 거치지만 릴레이는 암호화된 바이트만 봅니다.';
   const table: Record<string, Rv> = {
     ...DEF_RV,
     [A]: { quote: 'connect directly', sourceId: 'S1' },
@@ -271,7 +276,7 @@ describe('voice 검증 강화(noNewClaim)·마커 문장은 fact 취급', () => 
     expect(flat(r.draft)).toContain(LICENSE);
   });
   it('마커가 있는 문장은 factual:false여도 quote 검사를 받는다', async () => {
-    const CITED = '릴레이는 모든 메시지를 영구 보관합니다.';
+    const CITED = '릴레이는 모든 메시지를 30일 보관합니다.';
     const r = await run(draftOf([[[S(DEF, ['S1']), S(CITED, ['S1'])]], [[S(BLOG_FACT, ['S2'])]]]), llmWith({ table: { ...DEF_RV, [CITED]: { factual: false, noNewClaim: true } }, fixer: () => 'nope' }));
     expect(r.review.fixes.find((f) => f.before === CITED)!.reasons.join()).toContain('원문 인용(quote) 없음');
     expect(flat(r.draft)).not.toContain(CITED);
@@ -455,5 +460,234 @@ describe('프롬프트: 출처 원문 전체를 넣되 구분자로 감싼다', 
     const d = draftOf([[[S(DEF, ['S1']), S(BLOG_FACT, ['S2'])]]]);
     expect(finalGate(d, cards, { sources: b.sources })).toEqual([]);
     expect(finalGate(d, cards).join()).toContain('사용된 출처가 없다');
+  });
+});
+
+// ── ai-social-grounded-tuning ───────────────────────────────────────
+
+describe('(1) 약어↔풀어쓰기 동치(P2P ↔ peer to peer)', () => {
+  it('"서버를 거치지 않는 P2P" 문장이 peer to peer 원문으로 기계 대조를 통과한다', () => {
+    expect(machineCheck("'서버를 거치지 않는 P2P'… 표현이 눈에 걸렸습니다.", [README])).toEqual([]);
+    expect(machineCheck('서버 없는 peer-to-peer 방식입니다.', ['it is P2P'])).toEqual([]);
+    expect(machineCheck('E2E 암호화를 씁니다.', ['End-to-end encrypted'])).toEqual([]);
+    expect(machineCheck('OSS로 공개돼 있습니다.', ['It is open source.'])).toEqual([]);
+  });
+  it('표에 없는 이름은 여전히 걸린다', () => {
+    expect(machineCheck('Tailscale 기반 P2P입니다.', [README])).toEqual(['이름 "Tailscale"']);
+    expect(machineCheck('P2P입니다.', ['no such thing'])).toHaveLength(1);
+  });
+  it('마커 없는 voice 도입 문장이 통과한다(전체 흐름)', async () => {
+    const INTRO = "'서버를 거치지 않는 P2P'… 표현이 눈에 걸렸습니다.";
+    const r = await run(draftOf([[[S(INTRO), S(DEF, ['S1'])]], [[S(BLOG_FACT, ['S2'])]]]), llmWith({ table: DEF_RV }));
+    expect(r.review.fixes).toEqual([]);
+    expect(flat(r.draft)).toContain(INTRO);
+  });
+});
+
+describe('(2) voice 면제: noNewClaim:true + fact 토큰 없음이면 마커·quote 없이 통과', () => {
+  const VOICE = '최종 판단은 직접 확인해서 내려야 합니다.';
+  it('[S1] 마커가 달린 voice 결론 문장이 삭제되지 않고 마커가 떨어진 voice로 남는다', async () => {
+    const r = await run(draftOf([[[S(DEF, ['S1']), S(VOICE, ['S1'])]], [[S(BLOG_FACT, ['S2'])]]]), llmWith({ table: { ...DEF_RV, [VOICE]: { factual: false, noNewClaim: true } } }));
+    expect(r.review.fixes).toEqual([]);
+    const kept = r.draft.sections[0].paragraphs.flat().find((x) => x.text === VOICE)!;
+    expect(kept).toBeTruthy();
+    expect(kept.srcIds ?? []).toEqual([]);
+    expect(kept.cardIds).toEqual([]);
+  });
+  it('우회 차단: 마커를 떼도 fact 토큰(숫자·이름)이 남는 문장은 면제 불가 → quote 검사', async () => {
+    const TOK = '최종 판단은 Tailscale로 직접 확인해서 내려야 합니다.';
+    const NUM = '최종 판단은 30일 안에 내려야 합니다.';
+    for (const t of [TOK, NUM]) {
+      const r = await run(draftOf([[[S(DEF, ['S1']), S(t, ['S1'])]], [[S(BLOG_FACT, ['S2'])]]]), llmWith({ table: { ...DEF_RV, [t]: { factual: false, noNewClaim: true } }, fixer: () => 'nope' }));
+      expect(flat(r.draft)).not.toContain(t);
+      expect(r.review.fixes.find((f) => f.before === t)!.reasons.join()).toMatch(/기계 대조|원문 인용/);
+    }
+  });
+  it('noNewClaim 누락·false는 면제 불가(마커 문장도)', async () => {
+    for (const rv of [{ factual: false, noNewClaim: false }, { factual: false, noNewClaim: undefined }]) {
+      const r = await run(draftOf([[[S(DEF, ['S1']), S(VOICE, ['S1'])]], [[S(BLOG_FACT, ['S2'])]]]), llmWith({ table: { ...DEF_RV, [VOICE]: rv }, fixer: () => 'nope' }));
+      expect(flat(r.draft)).not.toContain(VOICE);
+    }
+  });
+  it('리뷰어가 unsupported로 본 voice 문장은 면제되지 않는다', async () => {
+    const r = await run(draftOf([[[S(DEF, ['S1']), S(VOICE, ['S1'])]], [[S(BLOG_FACT, ['S2'])]]]), llmWith({ table: { ...DEF_RV, [VOICE]: { factual: false, noNewClaim: true, verdict: 'unsupported' } }, fixer: () => 'nope' }));
+    expect(flat(r.draft)).not.toContain(VOICE);
+  });
+});
+
+describe('(3) 섹션 단위 의미 중복 판정(인접 문단·리뷰어 sameAs 누락 보완)', () => {
+  const A = '팀원 컴퓨터끼리는 iroh로 직접 연결됩니다.';
+  const B = '같은 와이파이는 물론 인터넷 너머에서도 iroh 덕에 직접 이어집니다.';
+  const C = '직접 연결이 안 되면 릴레이를 거치지만 릴레이는 암호화된 바이트만 봅니다.';
+  const MERGED = '팀원 컴퓨터끼리는 같은 와이파이든 인터넷 너머든 iroh로 직접 연결되고, 안 되면 릴레이를 거치지만 릴레이는 암호화된 바이트만 봅니다.';
+  const table: Record<string, Rv> = {
+    ...DEF_RV,
+    [A]: { quote: 'connect directly', sourceId: 'S1' },
+    [B]: { quote: 'on the same Wi-Fi, or across the internet', sourceId: 'S1' },
+    [C]: { quote: 'traffic goes through a relay that only sees encrypted bytes', sourceId: 'S1' },
+    [MERGED]: { quote: 'traffic goes through a relay that only sees encrypted bytes', sourceId: 'S1' },
+  };
+  const dedup = (m: any) => {
+    const lines = [...usr(m).matchAll(/^(\d+)\. (.*)$/gm)];
+    const no = (t: string) => Number(lines.find((l) => l[2] === t)![1]);
+    return JSON.stringify({ groups: [[no(A), no(B), no(C)]] });
+  };
+  it('리뷰어가 sameAs를 안 줘도 섹션 판정이 인접 두 문단의 반복을 묶어 1문장으로 병합한다', async () => {
+    const llm = llmWith({ table, dedup, merger: () => JSON.stringify({ action: 'rewrite', text: `${MERGED} [S1]` }) });
+    const r = await run(draftOf([[[S(DEF, ['S1'])], [S(A, ['S1'])], [S(B, ['S1']), S(C, ['S1'])]], [[S(BLOG_FACT, ['S2'])]]]), llm);
+    expect(r.status).toBe('passed');
+    expect(flat(r.draft)).toEqual([DEF, MERGED, BLOG_FACT]);
+    expect(r.review.merges![0].members).toEqual([A, B, C]);
+    expect(r.draft.sections[0].paragraphs[1][0].text).toBe(MERGED); // 병합문은 가장 앞 문단(A) 자리
+  });
+  it('핵심어가 겹치지 않는 섹션은 중복 판정 호출을 하지 않는다', async () => {
+    const llm = llmWith({ table: DEF_RV });
+    await run(draftOf([[[S(DEF, ['S1'])]], [[S(BLOG_FACT, ['S2'])]]]), llm);
+    expect(llm.calls.filter((c) => sys(c.messages).includes('중복 검수자'))).toHaveLength(0);
+  });
+  it('중복 판정 응답이 깨지면 병합 없이 그대로 둔다 / 파서', async () => {
+    const llm = llmWith({ table, dedup: () => 'garbage' });
+    const r = await run(draftOf([[[S(DEF, ['S1'])], [S(A, ['S1'])], [S(B, ['S1']), S(C, ['S1'])]], [[S(BLOG_FACT, ['S2'])]]]), llm);
+    expect(r.review.merges).toBeUndefined();
+    expect(parseDuplicateGroups('{"groups":[[1,2],[3],[9,1]]}', 3)).toEqual([[1, 2]]);
+    expect(parseDuplicateGroups('x', 3)).toBeNull();
+  });
+});
+
+describe('(4) 고쳐 쓰기가 한정어·부정·조건을 잃으면 거절', () => {
+  it('lostQualifiers: 만→이, not 제거, 조건 제거를 잡고 동등한 표현은 통과', () => {
+    expect(lostQualifiers('이 경우 팀원만 접속할 수 있으며 안전합니다.', '팀원이 접속할 수 있으며 안전합니다.')).toEqual(expect.arrayContaining([expect.stringContaining('팀원만')]));
+    expect(lostQualifiers('Only team members can connect.', 'Team members can connect.')).toHaveLength(1);
+    expect(lostQualifiers('릴레이는 메시지를 읽지 않는다.', '릴레이는 메시지를 읽는다.')[0]).toContain('부정');
+    expect(lostQualifiers('팀원만 접속할 수 있다.', '접속은 팀원만 가능하다.')).toEqual([]);
+    expect(lostQualifiers('릴레이를 쓰면 외부와 통신하지 않는다.', '외부와 통신하지 않는다.')[0]).toContain('조건');
+  });
+  it('리뷰어가 그 한정어를 문제 삼은 경우는 예외(사유에 어절 + 한정 지적), 단순 인용 사유는 예외가 아니다', () => {
+    expect(lostQualifiers('팀원만 접속할 수 있다.', '팀원이 접속할 수 있다.', ['리뷰어: overstated (원문에 "팀원만"이라는 한정이 없다 — 과장)'])).toEqual([]);
+    expect(lostQualifiers('팀원만 접속할 수 있다.', '팀원이 접속할 수 있다.', ['리뷰어: distorted (팀원만 접속할 수 있다는 규칙은 조건과 무관)'])).toHaveLength(1);
+  });
+  it('"팀원만"→"팀원이" 고쳐 쓰기는 거절되고 다시 쓰기를 요청한다(둘 다 잃으면 원래 문장 유지 → 2회 후 삭제)', async () => {
+    const ORIG = '자체 릴레이를 운영하면 팀원만 접속할 수 있습니다.';
+    const WEAK = '자체 릴레이를 쓰는 경우 팀원이 접속할 수 있습니다.';
+    const GOOD = '팀원만 접속할 수 있고, 자체 릴레이를 쓰면 n0에도 접속하지 않습니다.';
+    const t: Record<string, Rv> = {
+      ...DEF_RV,
+      [ORIG]: { verdict: 'unsupported', note: '근거 없음' },
+      [WEAK]: { quote: 'Only team members can connect', sourceId: 'S1' },
+      [GOOD]: { quote: 'Only team members can connect', sourceId: 'S1' },
+    };
+    // 첫 응답은 약화, 재요청 응답은 한정 유지 → 통과
+    const prompts: string[] = [];
+    let n = 0;
+    const llm = llmWith({ table: t, fixer: (m) => { prompts.push(usr(m)); return JSON.stringify({ action: 'rewrite', text: `${n++ === 0 ? WEAK : GOOD} [S1]` }); } });
+    const r = await run(draftOf([[[S(DEF, ['S1'])]], [[S(ORIG, ['S1']), S(BLOG_FACT, ['S2'])]]]), llm);
+    expect(flat(r.draft)).toContain(GOOD);
+    expect(flat(r.draft)).not.toContain(WEAK);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain('한정어');
+    expect(prompts[1]).toContain('팀원만');
+    // 계속 약화하면 약화문은 절대 들어가지 않는다
+    const llm2 = llmWith({ table: t, fixer: () => JSON.stringify({ action: 'rewrite', text: `${WEAK} [S1]` }) });
+    const r2 = await run(draftOf([[[S(DEF, ['S1'])]], [[S(ORIG, ['S1']), S(BLOG_FACT, ['S2'])]]]), llm2);
+    expect(flat(r2.draft)).not.toContain(WEAK);
+  });
+});
+
+describe('(5) 원문의 제약·주의 문장 우선 배정', () => {
+  const README2 = [
+    'Reports are associated with the reporting Reason account, so this is account-linked metadata, not anonymous data.',
+    'If that fails, traffic goes through a relay that only sees encrypted bytes, as a fallback.',
+    'Build the release with cargo build --release and copy the binary into place.',
+    'Teammates install it in one step on every computer they use.',
+  ].join('\n\n');
+  const srcs = [{ url: 'https://x.example/r', title: 'R', text: README2, images: [], ogImage: null, siteName: null, publishedAt: null, sourceId: 'x' }];
+  it('제약 문장 후보를 뽑고(not anonymous·fallback) 빌드 절차는 뽑지 않는다', () => {
+    const got = extractConstraintSentences(srcs).map((x) => x.text).join('\n');
+    expect(got).toContain('not anonymous data');
+    expect(got).toContain('fallback');
+    expect(got).not.toContain('cargo build');
+    expect(renderConstraintBlock(srcs)).toContain('[S1]');
+    expect(renderConstraintBlock([])).toBe('');
+  });
+  it('개요 프롬프트에 제약 후보 블록과 tradeoff 우선 배정 지시가 들어간다', async () => {
+    const b = bundle();
+    b.sources[0].text = `${README2}\n\n${README}`;
+    let user = '';
+    let system = '';
+    const llm = mockLlm((m) => { system = sys(m); user = usr(m); return JSON.stringify({ title: 'x' }); });
+    await generateOutline(b, persona, { llm }).catch(() => undefined);
+    expect(user).toContain('[원문의 제약·주의 문장 후보');
+    expect(user).toContain('not anonymous data');
+    expect(system).toContain('tradeoff');
+    expect(system).toContain('릴리스 빌드 절차');
+  });
+  it('한계 절 보강 프롬프트에 원문 제약 문장이 전달된다', async () => {
+    const b = bundle();
+    b.sources[0].text = `${README2}\n\n${README}`;
+    let reinforcePrompt = '';
+    const llm = llmWith({ table: DEF_RV, reinforcer: (m) => { reinforcePrompt = usr(m); return ''; } });
+    const input = draftOf([[[S(DEF, ['S1'])]], [[S(BLOG_FACT, ['S2'])]]], [{ role: 'intro' }, { role: 'tradeoff' }]);
+    await verifyDraft(b, input, persona, { llm, style: null });
+    expect(reinforcePrompt).toContain('[원문의 제약·주의 문장 후보');
+    expect(reinforcePrompt).toContain('not anonymous data');
+  });
+});
+
+describe('회차 2 보강(grounded-tuning QA)', () => {
+  it('#1 "~할 때"(관형형 + 공백 + 때)·붙여 쓴 "이때"도 조건으로 본다', () => {
+    expect(lostQualifiers('설치할 때 주의하세요.', '주의하세요.')[0]).toContain('조건');
+    expect(lostQualifiers('실행하는 때에는 느립니다.', '느립니다.')[0]).toContain('조건');
+    expect(lostQualifiers('이때 느립니다.', '느립니다.')[0]).toContain('조건');
+    expect(lostQualifiers('설치할 때 주의하세요.', '설치하면 주의하세요.')).toEqual([]); // 동의 표현
+    expect(extractQualifiers('그 때문에 느립니다.').filter((x) => x.category === 'condition')).toHaveLength(0); // "그 때문에"는 관형형이 아님
+  });
+  it('#2 한정 대상·부정 종류가 바뀌어도 위반(면↔경우는 허용)', () => {
+    expect(lostQualifiers('이 도구는 팀원만 쓸 수 있습니다.', '이 도구는 관리자만 쓸 수 있습니다.')[0]).toContain('팀원만');
+    expect(lostQualifiers('릴레이는 읽지 않습니다.', '릴레이는 읽지 못합니다.')[0]).toContain('부정');
+    expect(lostQualifiers('The relay does not read it.', 'The relay never reads it.')).toEqual([]);
+    expect(lostQualifiers('릴레이를 쓰면 안전합니다.', '릴레이를 쓰는 경우 안전합니다.')).toEqual([]);
+    expect(lostQualifiers('팀원만 쓸 수 있다.', '오직 팀원이 쓸 수 있다.')).toEqual([]);
+  });
+  it('#3 접속 "지만·다만"·"뿐만 아니라"·just는 한정어가 아니다', () => {
+    expect(extractQualifiers('쓰기는 간단하지만 강력합니다. 다만 느립니다.').filter((x) => x.category === 'only')).toHaveLength(0);
+    expect(extractQualifiers('속도뿐만 아니라 안정성도 좋고 just works.').filter((x) => x.category === 'only')).toHaveLength(0);
+    expect(lostQualifiers('쓰기는 간단하지만 강력합니다.', '쓰기가 간단하고 강력합니다.')).toEqual([]);
+  });
+  it('#4 만으로는·만도·만이라도·오로지를 한정어로 본다', () => {
+    for (const t of ['이것만으로는 부족합니다.', '이것만도 큽니다.', '이것만이라도 하세요.', '오로지 팀원이 씁니다.']) {
+      expect(extractQualifiers(t).some((x) => x.category === 'only')).toBe(true);
+    }
+  });
+  it('#5 리뷰어 프롬프트가 voice 면제 규칙과 일치한다', () => {
+    const { system } = buildReviewerPrompts([{ kind: 'sentence', text: '확인하세요.', cardIds: [] }], buildCardRefs(bundle()), '2026-11-21');
+    expect(system).toContain('마커를 떼고 voice로 남깁니다');
+    expect(system).not.toContain('factual=false로 분류해도 fact로 검사됩니다. 마커가 없는');
+  });
+  it('#6 병합문이 원 문장의 fact 토큰·한정어를 빠뜨리면 병합 거절(원 문장 유지)', async () => {
+    expect(mergeLosses(['Claude Code는 팀원만 씁니다.', '세션은 30개입니다.'], 'Claude Code 세션이 있습니다.').join()).toMatch(/30|팀원만/);
+    expect(mergeLosses(['Claude Code는 팀원만 씁니다.', '팀원만 씁니다.'], 'Claude Code는 팀원만 씁니다. [S1]')).toEqual([]);
+    const A = '팀원 컴퓨터끼리는 iroh로 직접 연결됩니다.';
+    const B = '같은 와이파이는 물론 인터넷 너머에서도 iroh 덕에 직접 이어집니다.';
+    const C = '직접 연결이 안 되면 릴레이를 거치지만 릴레이는 암호화된 바이트만 봅니다.';
+    const LOSSY = '팀원 컴퓨터끼리는 iroh로 직접 연결되고, 안 되면 릴레이를 거칩니다.'; // "바이트만" 한정 누락
+    const t: Record<string, Rv> = { ...DEF_RV, [A]: { quote: 'connect directly', sourceId: 'S1' }, [B]: { quote: 'on the same Wi-Fi, or across the internet', sourceId: 'S1' }, [C]: { quote: 'traffic goes through a relay that only sees encrypted bytes', sourceId: 'S1' } };
+    const dedup = (m: any) => { const l = [...usr(m).matchAll(/^(\d+)\. (.*)$/gm)]; const n = (x: string) => Number(l.find((y) => y[2] === x)![1]); return JSON.stringify({ groups: [[n(A), n(B), n(C)]] }); };
+    const r = await run(draftOf([[[S(DEF, ['S1'])], [S(A, ['S1'])], [S(B, ['S1']), S(C, ['S1'])]], [[S(BLOG_FACT, ['S2'])]]]), llmWith({ table: t, dedup, merger: () => JSON.stringify({ action: 'rewrite', text: `${LOSSY} [S1]` }) }));
+    expect(r.review.merges).toBeUndefined();
+    expect(flat(r.draft)).toEqual(expect.arrayContaining([A, B, C]));
+  });
+  it('#7 OSS가 OSS-Fuzz 같은 다른 이름에 매칭되지 않고, 표 항목은 도달 가능한 것만', () => {
+    expect(machineCheck('Open-Source로 공개돼 있습니다.', ['OSS-Fuzz is a service.'])).toHaveLength(1);
+    expect(machineCheck('Open-Source로 공개돼 있습니다.', ['It is OSS.'])).toEqual([]);
+  });
+  it('#8 중복 판정은 섹션마다 1회(상한 없음), 병합문은 앞 문단 자리', async () => {
+    const kws = [['사과', '과수원', '수확', '농장', '잼'], ['바다', '파도', '항구', '등대', '어선'], ['구름', '기압', '예보', '강수', '태풍'], ['기차', '선로', '정거장', '승차권', '터널'], ['도서관', '서가', '대출', '사서', '열람실'], ['고양이', '수염', '낮잠', '사료', '털실']];
+    const mk = (n: number) => { const [x, y, z, w, v] = kws[n - 1]; return [['첫째로', '둘째로', '셋째로', '넷째로', '다섯째로', '끝으로'][n - 1] + ` ${x}와 ${y}를 떠올려 보면 ${['설레고', '궁금하고', '낯설고', '든든하고', '아득하고', '포근하고'][n - 1]} 오래된 기억이 납니다.`, `${x}를 두고 ${y}에서 ${z} 때까지 ${w} 쪽으로 번졌고 ${v}도 곁들여졌습니다.`]; };
+    const secs = [1, 2, 3, 4, 5, 6].map((n) => mk(n).map((x) => [S(x, ['S1'])]));
+    const tb: Record<string, Rv> = { ...DEF_RV };
+    for (let n = 1; n <= 6; n++) for (const x of mk(n)) tb[x] = { quote: 'connect directly', sourceId: 'S1' };
+    const llm = llmWith({ table: tb });
+    await run({ title: 'Reason Network를 읽다가', sections: secs.map((paragraphs) => ({ factIds: ['F1', 'F2', 'F3'], paragraphs })) }, llm);
+    expect(llm.calls.filter((c) => sys(c.messages).includes('중복 검수자')).length).toBe(6);
   });
 });

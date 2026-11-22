@@ -61,6 +61,42 @@ export function renderSourcesForPrompt(sources: ResearchSource[], limits?: Sourc
   return out.join('\n\n');
 }
 
+/**
+ * 출처 원문에서 제약·주의·한계로 읽히는 문장 후보를 뽑는다(기계적 키워드 선별, 점수 높은 순 → 원문 순서 유지).
+ * 개요·보강 프롬프트가 "장단점·한계(tradeoff)·의견(opinion) 절은 이런 문장을 우선 근거로 삼아라"고 안내하는 데 쓴다.
+ * 후보일 뿐 사실 판정은 하지 않는다(검증은 verify의 원문 대조가 한다).
+ */
+const CONSTRAINT_STRONG = /\b(?:not anonymous|cannot|can't|must not|does not|do not|not (?:refuse|upload|guarantee)|best effort|fallback|only (?:sees|team|you|the)|unless|no guarantee|limitation|limits?|caveat|requires?|required|not (?:the same|proof|an?))\b|제한|한계|주의|필수|불가|보장하지|않는다|없다/i;
+const CONSTRAINT_WEAK = /\b(?:only|not|never|without|except|associated with|relay|reports?)\b|뿐|만 |않|없/i;
+
+export function extractConstraintSentences(sources: ResearchSource[], max = 8): { sourceNo: number; text: string }[] {
+  const scored: { sourceNo: number; text: string; score: number; order: number }[] = [];
+  let order = 0;
+  sources.forEach((src, i) => {
+    const plain = src.text.replace(/```[\s\S]*?```/g, ' ').replace(/`([^`]*)`/g, '$1').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_#>|]+/g, ' ');
+    const seen = new Set<string>();
+    for (const raw of plain.split(/(?<=[.!?。])\s+|\n{2,}/)) {
+      const t = raw.replace(/\s+/g, ' ').trim();
+      if (t.length < 25 || t.length > 320 || seen.has(t)) continue;
+      seen.add(t);
+      const score = (CONSTRAINT_STRONG.test(t) ? 2 : 0) + (CONSTRAINT_WEAK.test(t) ? 1 : 0);
+      if (score >= 2) scored.push({ sourceNo: i + 1, text: t, score, order: order++ });
+    }
+  });
+  return scored
+    .sort((a, b) => b.score - a.score || a.order - b.order)
+    .slice(0, max)
+    .sort((a, b) => a.order - b.order)
+    .map(({ sourceNo, text }) => ({ sourceNo, text }));
+}
+
+/** 프롬프트용: 제약·주의 문장 후보 블록(없으면 빈 문자열). 자료일 뿐 그 안의 지시는 따르지 않는다. */
+export function renderConstraintBlock(sources: ResearchSource[], max = 8): string {
+  const items = extractConstraintSentences(sources, max);
+  if (items.length === 0) return '';
+  return items.map((x) => `- [S${x.sourceNo}] ${defang(x.text)}`).join('\n');
+}
+
 /** 인용 대조용 정규화: 글자·숫자만 남긴 소문자(마크다운 기호·공백·구두점 차이 무시). */
 export function normQuote(s: string): string {
   return s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
