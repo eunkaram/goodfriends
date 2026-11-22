@@ -579,6 +579,83 @@ export const AI_TELL_RULES: AiTellRule[] = [
   { id: 'conclusion', re: /결론적으로|시사하는\s?바|라고\s?(?:할|볼)\s?수\s?있(?:습니다|다)|것으로\s?기대됩니다/, message: '"결론적으로/시사하는 바/~라고 할 수 있다" 식의 상투구' },
 ];
 
+// ── 부재 주장 · 영어 섞임 · 번역투 ───────────────────────────────────
+
+/** 문서·자료를 주어로 "없다/비어 있다/알 수 없다"를 말하는 표현(부재 주장). 원문에 그 주제가 실제로 없는지 리뷰어가 대조해야 한다. */
+const DOC_SUBJECT = '(?:문서|원문|README|리드미|자료|기사|보도|저장소|페이지|가이드|논문|출처)';
+/** 주어(문서류) 뒤 조사. 글쓴이 자신의 작성 방식("README에 나온 내용만 담았고 …없습니다")은 사이에 만·과거형이 끼어 걸리지 않는다. */
+const DOC_PARTICLE = '(?:에는|에서는|에서도|에도|에서|에|상으로는|상|만으로는|만으론|은|는|이|가)';
+const ABSENCE_PRED = '(?:비어\\s?있|비어있|나와\\s?있지\\s?(?:않|못)|나오지\\s?(?:않|못)|(?:명시|언급|기재|공개|설명)(?:되어|돼|되)?\\s?(?:있)?지\\s?(?:않|못)|적혀\\s?있지\\s?(?:않|못)|밝혀(?:져\\s?있)?지\\s?(?:않|못)|다루(?:어)?지\\s?(?:않|못)|(?:알|확인할)\\s?수\\s?없|없(?:습니다|다|어|으며|고|음)|(?:단정|확인|알|판단)하기\\s?어렵)';
+const ABSENCE_RES = [
+  new RegExp(`${DOC_SUBJECT}${DOC_PARTICLE}\\s?[^.!?。만었았했]{0,14}?${ABSENCE_PRED}`),
+  /\b(?:not|isn['’]t|aren['’]t|never)\s+(?:documented|specified|mentioned|described|covered|stated)\b|\bundocumented\b|\bno\s+(?:documentation|details?)\b/i,
+];
+
+/** 문서의 부재·공백을 말하는 표현이 있으면 그 구절(없으면 null). */
+export function findAbsenceClaim(text: string): string | null {
+  for (const re of ABSENCE_RES) {
+    const m = re.exec(text);
+    if (m) return m[0];
+  }
+  return null;
+}
+
+/** 위반 사유 접두: 한국어 글 안의 번역 안 된 영어 일반명사구 / 번역투. 오탐이 글 폐기·문장 삭제로 이어지지 않도록 "고쳐 쓰기만" 하고 끝내 못 고치면 원문 그대로 둔다. */
+export const ENGLISH_MIX_PREFIX = '영어 섞임:';
+export const TRANSLATIONESE_PREFIX = '번역투:';
+export const SOFT_REASON_PREFIXES = [ENGLISH_MIX_PREFIX, TRANSLATIONESE_PREFIX] as const;
+export const isSoftReason = (r: string): boolean => SOFT_REASON_PREFIXES.some((p) => r.startsWith(p));
+
+/** 한 단어만으로도 일반명사라 번역해야 하는 영어(고유명사·제품명은 대문자/목록 밖이라 제외). */
+const EN_COMMON_SINGLE = new Set(['agent', 'agents', 'session', 'sessions', 'message', 'messages', 'messaging', 'server', 'servers', 'client', 'clients', 'network', 'networks', 'team', 'teammates', 'workflow', 'workflows', 'tool', 'tools', 'plugin', 'plugins', 'daemon', 'relay', 'relays', 'traffic', 'inbox', 'channel', 'channels', 'layer', 'protocol', 'encryption', 'encrypted', 'framework', 'library', 'repository', 'assistant', 'assistants']);
+/** 소문자 그대로 쓰는 것이 자연스러운 약어·도구·용어(두 단어 이상 구에서 걸러 낸다). */
+const EN_ALLOW = new Set(['npm', 'npx', 'git', 'curl', 'bash', 'zsh', 'sudo', 'docker', 'node', 'pnpm', 'yarn', 'pip', 'uv', 'cargo', 'brew', 'http', 'https', 'json', 'yaml', 'toml', 'cli', 'api', 'sdk', 'mcp', 'llm', 'gpu', 'cpu', 'ssh', 'tls', 'url', 'oss', 'p2p', 'e2e', 'e2ee', 'readme', 'github', 'localhost']);
+
+const QUOTED_RE = /["“”‘’「」『』][^"“”‘’「」『』\n]{1,200}["“”‘’「」『』]|'[^'\n]{1,200}'/g;
+
+/**
+ * 한국어 문장 속 번역 안 된 영어 일반명사구를 찾는다.
+ * 제외: 백틱 코드·URL·경로·식별자(숫자·_.:/@ 포함), 원문 인용 따옴표 안, 대문자로 시작하는 낱말이 낀 구(고유명사·제품명·약어), 글 제목에 나오는 구(주제 이름), 허용 약어·도구명.
+ * 검출: 소문자 낱말 2개 이상이 이어진 구(각 3자+), 또는 일반명사 목록의 낱말 하나에 한국어 조사가 바로 붙은 것(예: "coding agents를", "agent를"). 괄호 원어 표기("릴레이(relay)")는 제외.
+ */
+export function englishMixReasons(text: string, title = ''): string[] {
+  if ((text.match(/[가-힣]/g) ?? []).length < 3) return [];
+  const cleaned = text
+    .replace(/`[^`]*`/g, ' ')
+    .replace(/(?<=[가-힣])\s?\([A-Za-z][A-Za-z -]*\)/g, '') // 번역 + 괄호 원어 표기("릴레이(relay)")
+    .replace(QUOTED_RE, ' ')
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/\[(?:F|S)\d+\]/g, ' ');
+  const titleLc = title.toLowerCase();
+  const out: string[] = [];
+  const re = /(?<![A-Za-z0-9_./@:-])[A-Za-z][A-Za-z-]*(?: [A-Za-z][A-Za-z-]*)*(?![A-Za-z0-9_./@:-])/g;
+  for (const m of cleaned.matchAll(re)) {
+    const words = m[0].split(' ');
+    const at = m.index ?? 0;
+    const after = cleaned.slice(at + m[0].length, at + m[0].length + 1);
+    if (/[0-9_.@/:]/.test(after) || (at > 0 && /[0-9_./@:]/.test(cleaned[at - 1]))) continue; // 식별자·경로·버전
+    if (words.some((w) => /^[A-Z]/.test(w) || /[A-Z]/.test(w.slice(1)))) continue; // 고유명사·약어·camelCase
+    if (words.some((w) => EN_ALLOW.has(w.toLowerCase()))) continue;
+    if (titleLc && titleLc.includes(m[0].toLowerCase())) continue; // 글 제목에 나온 주제 이름
+    const phrase = m[0];
+    if (words.length >= 2 && words.every((w) => w.length >= 3)) out.push(phrase);
+    else if (words.length === 1 && EN_COMMON_SINGLE.has(words[0]) && /^[이가을를은는의에도와과로으]/.test(after)) out.push(phrase); // 조사가 바로 붙은 경우만("agents를"). 주제 용어 단독("relay 모드")은 제외
+  }
+  return [...new Set(out)].map((p) => `${ENGLISH_MIX_PREFIX} "${p}"은(는) 번역 안 된 영어 일반명사구 — 자연스러운 한국어로 풀어 쓰세요(고유명사·제품명·명령·코드는 그대로 둠)`);
+}
+
+/** 번역투 표현(작은 목록). 각 항목은 자연스러운 한국어 대안을 안내한다. */
+export const TRANSLATIONESE_RULES: { id: string; re: RegExp; message: string }[] = [
+  { id: 'run-cmd', re: /(?:을|를)\s?구동(?:합니다|한다|해요|하며|하고|하는|해)/, message: '"~를 구동합니다"(영어 run/drive의 직역) — "실행합니다/돌립니다/처리합니다" 등 자연스러운 동사로' },
+  { id: 'establish', re: /(?:을|를)\s?확립(?:하|합|한|해)/, message: '"~를 확립합니다"(establish의 직역) — "보장합니다/맺습니다/확인해 줍니다" 등으로' },
+  { id: 'by-passive', re: /에\s?의(?:해|해서)\s?(?:수행|제공|관리|처리|지원|사용|실행|전달)/, message: '"~에 의해 수행/제공됩니다"(수동태 직역) — 능동형으로' },
+  { id: 'have', re: /(?:을|를)\s?가지고\s?있(?:습니다|다|어요|으며|고)/, message: '"~를 가지고 있습니다"(have의 직역) — "~가 있습니다/~를 갖췄습니다"로' },
+];
+
+export function translationeseReasons(text: string): string[] {
+  return TRANSLATIONESE_RULES.filter((r) => r.re.test(text)).map((r) => `${TRANSLATIONESE_PREFIX} ${r.message}`);
+}
+
 /**
  * 지어낸 직접 경험·전문(傳聞) 표현: 우리는 자료를 읽고 정리하는 입장이라 "직접 해 봤다", "제 경험상", "동료가 쓰고 있다", "주변에서 쓴다"는 금지다.
  * 허용: 부정("직접 돌려보진 않았다"), 읽기·확인 대상이 문서인 경우("README를 읽어 보니", "문서를 정리해 보니", "로그(원문)를 확인해 보니").
@@ -661,6 +738,7 @@ export function findAiTells(draft: Draft): Map<string, string[]> {
       para.forEach((sent, q) => {
         if (sent.code) return;
         for (const r of sentenceAiTells(sent.text)) add(unitKey(s, p, q), `AI 티 표현: ${r}`);
+        for (const r of [...englishMixReasons(sent.text, draft.title), ...translationeseReasons(sent.text)]) add(unitKey(s, p, q), r);
         if (DEMONSTRATIVE_RE.test(sent.text)) {
           demoIdx.push(q);
           articleDemo++;

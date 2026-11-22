@@ -1,5 +1,7 @@
 /** ai-social-source-grounded: 원문 전체 기반 작성·대조 검증, 고쳐 쓰기(삭제 대신), 의미 중복 병합, 조건 범위, 의견·한계 보강 (LLM·네트워크 모킹) */
 import { describe, it, expect } from 'vitest';
+import { englishMixReasons, translationeseReasons, findAbsenceClaim } from './quality.js';
+import { attributionViolations, usedSourceKinds } from './source-kind.js';
 import { mergeLosses, extractQualifiers, verifyDraft, buildReviewerPrompts, finalGate, parseReviewerResponse, machineCheck, lostQualifiers, parseDuplicateGroups } from './verify.js';
 import { composeDraft, buildComposeUserPrompt, buildComposeSystemPrompt } from './compose.js';
 import { generateOutline } from './outline.js';
@@ -61,7 +63,7 @@ const draftOf = (sections: DraftSentence[][][], extra: { role?: string }[] = [])
 });
 const flat = (d: Draft) => d.sections.flatMap((s) => s.paragraphs.flat().map((x) => x.text));
 
-type Rv = { noNewClaim?: boolean; verdict?: string; factual?: boolean; quote?: string; sourceId?: string; conditionOk?: boolean; sameAsText?: string; note?: string };
+type Rv = { absenceOk?: boolean; absenceQuote?: string; noNewClaim?: boolean; verdict?: string; factual?: boolean; quote?: string; sourceId?: string; conditionOk?: boolean; sameAsText?: string; note?: string };
 interface Judge {
   table?: Record<string, Rv>;
   fixer?: (m: any) => string;
@@ -69,9 +71,12 @@ interface Judge {
   reinforcer?: (m: any) => string;
   /** 섹션 중복 판정: 섹션 문장 목록 프롬프트 → JSON */
   dedup?: (m: any) => string;
+  /** 정의 문장 판정·보강(ai-social-grounded-polish): 기본은 정의 문장이 이미 있다는 응답 */
+  definer?: (m: any) => string;
 }
 function llmWith(j: Judge = {}) {
   return mockLlm((m) => {
+    if (sys(m).includes('있는지 확인하고 없으면 쓰는 중')) return (j.definer ?? (() => JSON.stringify({ hasDefinition: true })))(m);
     if (sys(m).includes('사실 확인 검수자')) return JSON.stringify({ results: [1, 2, 3].map((n) => ({ id: `F${n}`, supported: true })) });
     if (sys(m).includes('팩트체크 리뷰어')) {
       const lines = [...usr(m).matchAll(/^(\d+)\. \(([^)]*)\) \[근거: ([^\]]*)\](?: \[[^\]]*\])* (.*)$/gm)];
@@ -359,7 +364,7 @@ describe('6) 의견·한계 섹션 보강', () => {
   const VOICE = '문서에는 팀 밖과의 연결 방법이 없어서 그 부분은 아직 모르겠다.';
   const roles = [{ role: 'intro' }, { role: 'tradeoff' }, { role: 'opinion' }];
   const base = () => draftOf([[[S(DEF, ['S1'])]], [[S(FACT_ONLY, ['S2'])]], [[S('오프라인 메시지는 대기합니다.', ['S1'])]]], roles);
-  const table: Record<string, Rv> = { ...DEF_RV, '오프라인 메시지는 대기합니다.': { quote: 'Messages to someone offline wait', sourceId: 'S1' }, [VOICE]: { factual: false } };
+  const table: Record<string, Rv> = { ...DEF_RV, '오프라인 메시지는 대기합니다.': { quote: 'Messages to someone offline wait', sourceId: 'S1' }, [VOICE]: { factual: false, absenceOk: true } };
   it('사실만 남은 tradeoff·opinion 섹션은 원문 근거로 한 번 보강 작성 → 재검증 → voice 문장 추가', async () => {
     let prompt = '';
     const llm = llmWith({ table, reinforcer: (m) => { prompt = usr(m); return `${VOICE}`; } });
@@ -689,5 +694,230 @@ describe('회차 2 보강(grounded-tuning QA)', () => {
     const llm = llmWith({ table: tb });
     await run({ title: 'Reason Network를 읽다가', sections: secs.map((paragraphs) => ({ factIds: ['F1', 'F2', 'F3'], paragraphs })) }, llm);
     expect(llm.calls.filter((c) => sys(c.messages).includes('중복 검수자')).length).toBe(6);
+  });
+});
+
+describe('ai-social-grounded-polish', () => {
+  const ABS = '다만 이 정의는 기능적 설명이며 내부 구현 세부 사항은 문서에 비어 있어서 단정하기 어렵습니다.';
+  const ABS_FIXED = '문서에는 How it works 절에서 데몬과 릴레이 동작까지만 나옵니다.';
+  const reasonsOf = (m: any) => usr(m).split('[지적 사유]')[1] ?? '';
+
+  describe('(1) 부재 주장', () => {
+    it('검출: 문서·README 주어 + 없다/비어 있다/나와 있지 않다, 영어 not documented', () => {
+      for (const t of [ABS, '그 부분은 README에 나와 있지 않습니다.', '자세한 내용은 문서에 없습니다.', '이 동작은 문서에 명시되지 않았습니다.', 'The relay is not documented.']) expect(findAbsenceClaim(t), t).not.toBeNull();
+      for (const t of ['릴레이는 암호화된 바이트만 봅니다.', '서버가 없는 구조입니다.', '메시지는 대기합니다.']) expect(findAbsenceClaim(t), t).toBeNull();
+    });
+    it('How it works 원문이 있는데 "문서에 비어 있다"는 voice 문장 + absenceOk 누락 → 위반 → 범위 한정으로 고쳐 쓰기', async () => {
+      let reasons = '';
+      const llm = llmWith({ table: { ...DEF_RV, [ABS]: { noNewClaim: true }, [ABS_FIXED]: { absenceOk: undefined } }, fixer: (m) => { reasons = reasonsOf(m); return JSON.stringify({ action: 'rewrite', text: ABS_FIXED }); } });
+      const r = await run(draftOf([[[S(DEF, ['S1']), S(ABS)]], [[S(BLOG_FACT, ['S2'])]]]), llm);
+      expect(reasons).toContain('부재 주장');
+      expect(flat(r.draft)).toContain(ABS_FIXED);
+      expect(flat(r.draft)).not.toContain(ABS);
+      expect(r.status).toBe('passed');
+      // 리뷰어 프롬프트에 부재 표현 별도 항목이 들어갔다
+      expect(llm.calls.some((c) => sys(c.messages).includes('팩트체크 리뷰어') && usr(c.messages).includes('[부재 표현 "'))).toBe(true);
+    });
+    it('absenceQuote가 원문에 실제로 있으면 absenceOk=true여도 위반, 원문에 없는 quote는 무시되고 absenceOk=true면 통과', async () => {
+      let n = 0;
+      const covered = await run(draftOf([[[S(DEF, ['S1']), S(ABS)]], [[S(BLOG_FACT, ['S2'])]]]), llmWith({ table: { ...DEF_RV, [ABS]: { absenceOk: true, absenceQuote: 'Each computer runs a small daemon.' } }, fixer: () => { n++; return 'nope'; } }));
+      expect(n).toBe(2); // 고쳐 쓰기 2회 시도
+      expect(flat(covered.draft)).not.toContain(ABS); // 끝내 못 고치면 지워진다(틀린 부재 주장)
+      const real = '릴레이 사업자의 운영 방식은 문서에 나와 있지 않습니다.';
+      const ok = await run(draftOf([[[S(DEF, ['S1']), S(real)]], [[S(BLOG_FACT, ['S2'])]]]), llmWith({ table: { ...DEF_RV, [real]: { absenceOk: true, absenceQuote: '원문에 없는 구절' } } }));
+      expect(flat(ok.draft)).toContain(real);
+      expect(ok.review.fixes).toEqual([]);
+    });
+    it('absenceOk가 false·누락이면 fail-closed(사실 문장에도 적용)', async () => {
+      const f = '라이선스는 문서에 명시되어 있지 않습니다.';
+      for (const rv of [{ absenceOk: false }, {}]) {
+        let n = 0;
+        const r = await run(draftOf([[[S(DEF, ['S1']), S(f, ['S1'])]], [[S(BLOG_FACT, ['S2'])]]]), llmWith({ table: { ...DEF_RV, [f]: { quote: 'MIT OR Apache-2.0', sourceId: 'S1', ...rv } }, fixer: () => { n++; return 'nope'; } }));
+        expect(n).toBe(2);
+        expect(flat(r.draft)).not.toContain(f);
+      }
+    });
+    it('리뷰어 프롬프트·고쳐 쓰기 프롬프트에 부재 주장 규칙이 있다', () => {
+      const { system } = buildReviewerPrompts([{ kind: 'sentence', text: ABS, cardIds: [], absence: '문서에 비어 있' }], buildCardRefs(bundle()), '2026-11-21');
+      expect(system).toContain('absenceOk');
+      expect(parseReviewerResponse('{"reviews":[{"i":1,"verdict":"supported","absenceOk":true,"absenceQuote":"x"}]}', ['a'])![0]).toMatchObject({ absenceOk: true, absenceQuote: 'x' });
+    });
+  });
+
+  describe('(2) 인접 문장 되풀이 병합', () => {
+    const A = '직접 연결이 실패할 경우 암호화된 바이트만 볼 수 있는 릴레이를 통해 트래픽을 전달합니다.';
+    const B = '두 기기 간 직접 경로를 설정할 수 없는 경우에만 암호화된 릴레이가 사용된다고 설명합니다.';
+    const MERGED = '두 기기 간 직접 경로를 설정할 수 없는 경우에만, 암호화된 바이트만 볼 수 있는 릴레이를 통해 트래픽이 전달됩니다.';
+    const V = '릴레이는 모든 메시지를 영구 보관합니다.';
+    it('마지막 평가에서 드러난 같은 사실 묶음도 병합한다(사실 보존 확인 통과)', async () => {
+      let dedupCalls = 0;
+      const dedup = (m: any) => {
+        dedupCalls++;
+        if (dedupCalls < 3) return JSON.stringify({ groups: [] });
+        const l = [...usr(m).matchAll(/^(\d+)\. (.*)$/gm)];
+        const n = (x: string) => Number(l.find((y) => y[2] === x)![1]);
+        return JSON.stringify({ groups: [[n(A), n(B)]] });
+      };
+      const t: Record<string, Rv> = { ...DEF_RV, [A]: { quote: 'traffic goes through a relay that only sees encrypted bytes', sourceId: 'S1' }, [B]: { quote: 'traffic goes through a relay that only sees encrypted bytes', sourceId: 'S1' }, [V]: { verdict: 'unsupported' }, [MERGED]: { quote: 'traffic goes through a relay that only sees encrypted bytes', sourceId: 'S1' } };
+      const r = await run(draftOf([[[S(DEF, ['S1'])], [S(A, ['S1']), S(B, ['S1'])], [S(V, ['S1'])]], [[S(BLOG_FACT, ['S2'])]]]), llmWith({ table: t, dedup, fixer: () => 'nope', merger: () => JSON.stringify({ action: 'rewrite', text: `${MERGED} [S1]` }) }));
+      expect(r.review.merges).toHaveLength(1);
+      expect(flat(r.draft)).toContain(MERGED);
+      expect(flat(r.draft)).not.toContain(A);
+      expect(flat(r.draft)).not.toContain(B);
+    });
+    it('병합문이 한정어("바이트만")를 잃으면 거절하고 두 문장을 그대로 둔다', () => {
+      expect(mergeLosses([A, B], '직접 연결이 안 되면 릴레이를 거칩니다.').length).toBeGreaterThan(0);
+      expect(mergeLosses([A, B], MERGED)).toEqual([]);
+    });
+    it('프롬프트가 인접 문장 되풀이를 명시한다', () => {
+      const { system } = buildReviewerPrompts([{ kind: 'sentence', text: A, cardIds: [] }], buildCardRefs(bundle()), '2026-11-21');
+      expect(system).toContain('인접 문장');
+    });
+  });
+
+  describe('(3) 정의 문장 보강', () => {
+    const HOOK = '이 글은 읽다가 든 궁금증에서 시작합니다.';
+    const roles = [{ role: 'intro' }, { role: 'tradeoff' }, { role: 'opinion' }];
+    const mk = () => draftOf([[[S(HOOK)]], [[S(LICENSE, ['S1'])]], [[S(BLOG_FACT, ['S2'])]]], roles);
+    it('정의 문장이 없으면 1회 보강: 원문 대조를 통과하면 도입 첫 문장 뒤에 들어간다', async () => {
+      let n = 0;
+      const llm = llmWith({ table: DEF_RV, definer: () => { n++; return JSON.stringify({ hasDefinition: false, text: `${DEF} [S1]` }); } });
+      const r = await run(mk(), llm);
+      expect(n).toBe(1);
+      expect(r.draft.sections[0].paragraphs.flat().map((x) => x.text)).toEqual([HOOK, DEF]);
+      expect(r.review.definition?.added).toEqual([DEF]);
+    });
+    it('이미 있으면 호출 1회로 끝(문장 추가 없음), 보강 문장이 원문 대조를 못 통과하면 넣지 않고 gap 기록', async () => {
+      let n = 0;
+      const has = await run(mk(), llmWith({ table: DEF_RV, definer: () => { n++; return JSON.stringify({ hasDefinition: true }); } }));
+      expect(n).toBe(1);
+      expect(has.review.definition).toBeUndefined();
+      const FORGED = '이 도구는 모든 메시지를 서버에 영구 저장합니다.';
+      const bad = await run(mk(), llmWith({ table: { ...DEF_RV, [FORGED]: { verdict: 'unsupported' } }, definer: () => JSON.stringify({ hasDefinition: false, text: `${FORGED} [S1]` }) }));
+      expect(bad.draft.sections[0].paragraphs.flat().map((x) => x.text)).toEqual([HOOK]);
+      expect(bad.review.definition?.gap).toContain('원문 대조');
+      expect(bad.status).toBe('passed'); // 폐기 사유 아님
+    });
+    it('판정 호출이 실패해도 글을 폐기하지 않는다', async () => {
+      const r = await run(mk(), llmWith({ table: DEF_RV, definer: () => { throw new Error('timeout'); } }));
+      expect(r.status).toBe('passed');
+      expect(r.review.definition?.gap).toContain('호출 실패');
+    });
+    it('개요·본문 프롬프트가 정의 문장 규칙을 말한다', () => {
+      const style = getBlogStyle(persona.id);
+      const sys = buildComposeSystemPrompt(persona, style, { title: 't', angle: 'a', sections: [{ role: 'intro', purpose: 'p', factIds: ['F1'] }], lengthHint: 'short' } as any);
+      expect(sys).toContain('정의 문장(무엇이고 무엇을 하게 해 주는가)');
+      expect(sys).toContain('영어 일반명사구');
+    });
+  });
+
+  describe('(4) 영어 섞임·번역투', () => {
+    it('"coding agents를"은 검출, Claude Code·MCP·명령·고유명사·인용·제목의 주제 이름은 제외', () => {
+      expect(englishMixReasons('Reason Network는 coding agents를 위한 오픈 소스 메시징 계층입니다.', 'Claude Code 세션 이야기')[0]).toContain('coding agents');
+      expect(englishMixReasons('open source 도구라서 쓰기 쉽습니다.').length).toBe(1);
+      expect(englishMixReasons('agent를 여러 개 띄웁니다.').length).toBe(1);
+      for (const t of ['Claude Code와 Codex 세션이 보입니다.', 'MCP 서버를 붙입니다.', '`reason network relay`로 설정합니다.', '설치는 curl 한 줄입니다.', 'README에는 "coding agents"라고 적혀 있습니다.', 'P2P 방식이라 서버가 필요 없습니다.', 'iroh를 씁니다.', '버전은 v0.12.3입니다.', 'reasonmachines.com/network 에서 받습니다.']) {
+        expect(englishMixReasons(t, ''), t).toEqual([]);
+      }
+      expect(englishMixReasons('reason network CLI 명령을 씁니다.', 'Reason Network를 읽다가')).toEqual([]);
+      expect(englishMixReasons('The relay sees only encrypted bytes.')).toEqual([]); // 한국어 문장이 아님
+    });
+    it('번역투 목록: "~를 구동합니다"', () => {
+      expect(translationeseReasons('reason network CLI 명령을 구동합니다.')).toHaveLength(1);
+      expect(translationeseReasons('명령을 실행합니다.')).toEqual([]);
+    });
+    it('끝내 못 고치면 삭제하지 않고 원문 그대로 둔다(폐기 아님, softKept 기록). 고쳐 쓰기는 2회까지', async () => {
+      const EN = '이 도구는 coding agents를 위한 메시징 계층입니다.';
+      let n = 0;
+      const r = await run(draftOf([[[S(DEF, ['S1']), S(EN)]], [[S(BLOG_FACT, ['S2'])]]]), llmWith({ table: DEF_RV, fixer: () => { n++; return 'nope'; } }));
+      expect(n).toBe(2);
+      expect(flat(r.draft)).toContain(EN);
+      expect(r.status).toBe('passed');
+      expect(r.review.softKept).toHaveLength(1);
+    });
+    it('고쳐 쓰기가 성공하면 한국어로 바뀐다', async () => {
+      const EN = '이 도구는 coding agents를 위한 메시징 계층입니다.';
+      const KO = '이 도구는 코딩 에이전트를 위한 메시징 계층입니다.';
+      const r = await run(draftOf([[[S(DEF, ['S1']), S(EN)]], [[S(BLOG_FACT, ['S2'])]]]), llmWith({ table: DEF_RV, fixer: () => JSON.stringify({ action: 'rewrite', text: KO }) }));
+      expect(flat(r.draft)).toContain(KO);
+      expect(r.review.softKept).toBeUndefined();
+    });
+  });
+
+  describe('(5) 출처 표기 문구', () => {
+    it('인용된 출처 종류는 소수여도 모두 허용된다', () => {
+      expect(usedSourceKinds(new Map([['readme', 8], ['release-notes', 1]]))).toEqual(['readme', 'release-notes']);
+      expect(attributionViolations('도입에서 릴리스 노트도 언급합니다.', ['readme', 'release-notes'])).toEqual([]);
+      expect(usedSourceKinds(new Map())).toEqual([]);
+    });
+    it('마커 없는 문장은 섹션 카드가 비어도 올바른 출처 표기("README를 근거로")가 위반이 되지 않는다', async () => {
+      const OK = '이 글에서는 README를 근거로 구조와 한계를 정리합니다.';
+      const r = await run(draftOf([[[S(OK)]], [[S(DEF, ['S1']), S(LICENSE, ['S1'])]], [[S(BLOG_FACT, ['S2'])]]], [{ role: 'intro' }]), llmWith({ table: DEF_RV }));
+      expect(flat(r.draft)).toContain(OK);
+      expect(r.review.fixes).toEqual([]);
+    });
+    it('README가 주 출처인데 "관련 보도를 근거로"면 위반, README·문서 표기는 통과', () => {
+      expect(attributionViolations('이 글에서는 관련 보도를 근거로 구조와 한계를 정리합니다.', ['readme'])[0]).toContain('주 출처');
+      expect(attributionViolations('이 글에서는 공식 문서와 릴리스 노트를 근거로 정리합니다.', ['readme']).length).toBe(1); // 릴리스 노트만 불일치
+      expect(attributionViolations('이 글에서는 README를 근거로 정리합니다.', ['readme'])).toEqual([]);
+      expect(attributionViolations('이 글에서는 공식 문서를 근거로 정리합니다.', ['readme'])).toEqual([]);
+      expect(attributionViolations('이 글에서는 관련 보도를 근거로 정리합니다.', [])).toEqual([]);
+    });
+    it('도입 문장의 출처 표기를 고쳐 쓴다(마커 있는 문장 다수가 README)', async () => {
+      const BAD = '이 글에서는 관련 보도를 근거로 구조와 한계를 정리합니다.';
+      const GOOD = '이 글에서는 README를 근거로 구조와 한계를 정리합니다.';
+      let reasons = '';
+      const t: Record<string, Rv> = { ...DEF_RV, [LICENSE]: { quote: 'MIT OR Apache-2.0', sourceId: 'S1' } };
+      const r = await run(draftOf([[[S(BAD)]], [[S(DEF, ['S1']), S(LICENSE, ['S1'])]], [[S(BLOG_FACT, ['S2'])]]], [{ role: 'intro' }]), llmWith({ table: t, fixer: (m) => { reasons = reasonsOf(m); return JSON.stringify({ action: 'rewrite', text: GOOD }); } }));
+      expect(reasons).toContain('글의 주 출처');
+      expect(flat(r.draft)).toContain(GOOD);
+      expect(flat(r.draft)).not.toContain(BAD);
+    });
+  });
+
+  describe('회차 2 보강', () => {
+    it('#1 soft 위반만 있는 문장은 고쳐 쓰기 응답이 delete여도 지우지 않는다(도입이어도 글 폐기 없음)', async () => {
+      const EN = '이 도구는 coding agents를 위한 메시징 계층입니다.';
+      const roles = [{ role: 'intro' }, { role: 'tradeoff' }, { role: 'opinion' }];
+      const r = await run(draftOf([[[S(EN)]], [[S(LICENSE, ['S1'])]], [[S(BLOG_FACT, ['S2'])]]], roles), llmWith({ table: DEF_RV })); // 기본 fixer = delete
+      expect(r.status).toBe('passed');
+      expect(flat(r.draft)).toContain(EN);
+      expect(r.review.softKept).toHaveLength(1);
+    });
+    it('#2 부재 주장 오탐 제외(글쓴이의 작성 방식·"없는 X" 관형) + 원래 양성 유지', () => {
+      for (const t of ['이 글은 README에 나온 내용만 담았고 추측은 없습니다.', '출처가 없는 주장은 넣지 않았습니다.', '페이지가 없는 링크는 뺐습니다.', '문서에 있는 내용만 정리했고 없는 내용은 쓰지 않았습니다.']) expect(findAbsenceClaim(t), t).toBeNull();
+      for (const t of ['다만 이 정의는 기능적 설명이며 내부 구현 세부 사항은 문서에 비어 있어서 단정하기 어렵습니다.', '그 부분은 README에 나와 있지 않습니다.', '자세한 내용은 문서에 없습니다.', '이 동작은 문서에 명시되지 않았습니다.', '라이선스는 원문에 적혀 있지 않습니다.']) expect(findAbsenceClaim(t), t).not.toBeNull();
+    });
+    it('#3 괄호 원어 표기·주제 용어 단독 단어는 제외, 조사 직결·2단어 구는 검출', () => {
+      for (const t of ['릴레이(relay)는 암호화된 바이트만 봅니다.', '세션(session)을 넘깁니다.', 'p2p 모드와 relay 모드를 나눠 설명합니다.']) expect(englishMixReasons(t, 'Reason Network 사용기'), t).toEqual([]);
+      expect(englishMixReasons('agents를 여러 개 띄웁니다.')).toHaveLength(1);
+      expect(englishMixReasons('coding agents를 위한 계층입니다.')).toHaveLength(1);
+    });
+    it('#6 이미 본문에 있는 정의 문장은 다시 삽입하지 않는다', async () => {
+      const roles = [{ role: 'intro' }, { role: 'tradeoff' }, { role: 'opinion' }];
+      const d = draftOf([[[S('이 글은 읽다가 든 궁금증에서 시작합니다.'), S(DEF, ['S1'])]], [[S(LICENSE, ['S1'])]], [[S(BLOG_FACT, ['S2'])]]], roles);
+      const r = await run(d, llmWith({ table: DEF_RV, definer: () => JSON.stringify({ hasDefinition: false, text: `${DEF} [S1]` }) }));
+      expect(flat(r.draft).filter((x) => x === DEF)).toHaveLength(1);
+      expect(r.review.definition?.gap).toBeDefined();
+    });
+    it('#5 병합문이 재평가에서 걸리면 병합을 되돌려 원 문장 둘을 살린다', async () => {
+      const A = '직접 연결이 실패할 경우 암호화된 바이트만 볼 수 있는 릴레이를 통해 트래픽을 전달합니다.';
+      const B = '두 기기 간 직접 경로를 설정할 수 없는 경우에만 암호화된 릴레이가 사용된다고 설명합니다.';
+      const MERGED = '두 기기 간 직접 경로를 설정할 수 없는 경우에만, 암호화된 바이트만 볼 수 있는 릴레이를 통해 트래픽이 전달됩니다.';
+      const V = '릴레이는 모든 메시지를 영구 보관합니다.';
+      let calls = 0;
+      const dedup = (m: any) => {
+        if (++calls < 3) return JSON.stringify({ groups: [] });
+        const l = [...usr(m).matchAll(/^(\d+)\. (.*)$/gm)];
+        const n = (x: string) => Number(l.find((y) => y[2] === x)![1]);
+        return JSON.stringify({ groups: [[n(A), n(B)]] });
+      };
+      const q = { quote: 'traffic goes through a relay that only sees encrypted bytes', sourceId: 'S1' };
+      const t: Record<string, Rv> = { ...DEF_RV, [A]: q, [B]: q, [V]: { verdict: 'unsupported' }, [MERGED]: { verdict: 'unsupported' } };
+      const r = await run(draftOf([[[S(DEF, ['S1'])], [S(A, ['S1']), S(B, ['S1'])], [S(V, ['S1'])]], [[S(BLOG_FACT, ['S2'])]]]), llmWith({ table: t, dedup, fixer: () => 'nope', merger: () => JSON.stringify({ action: 'rewrite', text: `${MERGED} [S1]` }) }));
+      expect(flat(r.draft)).toEqual(expect.arrayContaining([A, B]));
+      expect(flat(r.draft)).not.toContain(MERGED);
+      expect(r.review.merges).toBeUndefined();
+    });
   });
 });

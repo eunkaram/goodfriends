@@ -21,6 +21,7 @@
 | ai-social-source-grounded | 원문 전체 기반 작성·원문 전체 대조 검증·삭제 대신 고쳐 쓰기·의견/설명 문장 보존·의미 중복·조건 묶임 검사 (Bryan 승인 A안 2026-11-21) | 완료(2회차) | qa | .agents/qa/ai-social-source-grounded-2.md |
 | ai-social-grounded-tuning | 약어·풀어쓰기 동치 기계 대조, voice 문장 quote 면제, 인접 문단 의미 중복, 한정어·조건 범위 고쳐 쓰기 재검사, 한계 절 원문 제약 우선 (Bryan 승인 2026-11-21) | 완료(2회차) | qa | .agents/qa/ai-social-grounded-tuning-2.md |
 | ai-social-manual-repeat-2 | allowRepeat 수동 요청이면 자기 최근 게시 발췌(recentTexts) 제목 중복 검사도 생략 — 겹치면 사유에 기록만 (재실행이 상태 발췌로 폐기됨, Bryan "진행해" 범위 2026-11-21) | 완료(1회차) | qa | .agents/qa/ai-social-manual-repeat-2-1.md |
+| ai-social-grounded-polish | voice 문장의 "문서에 없다/비어 있다" 주장 원문 대조, 연속 문장 반복 병합, 정의 문장 필수, 영어 섞임·번역투 검사, 출처 표기 문구 정확성 (Bryan 승인 2026-11-21) | 완료(2회차) | qa | .agents/qa/ai-social-grounded-polish-2.md |
 
 ## 작업 상세
 
@@ -63,3 +64,7 @@
 ### ai-social-grounded-tuning
 - 요구: 실측 글(qeuT33_iBpg) 결함 수정. (1) 기계 대조 이름 토큰에 약어↔풀어쓰기 동치(P2P↔peer to peer/peer-to-peer, E2E↔end-to-end/end to end, OSS↔open source 등 작은 표, 대소문자·하이픈·공백 무시). (2) voice로 판정되고 noNewClaim:true인 문장은 [S#]/quote 요구 없이 통과(마커가 있으면 마커 제거 후 voice로 남김 — 사실 검사 우회가 아님을 보장: 마커를 떼어도 문장에 fact 토큰이 없을 때만). (3) 의미 중복 병합 후보를 같은 섹션 인접 문단까지 확대(리뷰어 배치 경계 넘어도) — 섹션 단위 중복 판정 호출 또는 sameAs 범위 확대. (4) 고쳐 쓰기 결과를 원래 문장과 비교해 한정어(만/only/오직/뿐)·부정·조건절이 빠지거나 바뀌면 위반으로 다시 고쳐 쓰기. (5) tradeoff/opinion 절에 원문의 제약·주의 문장(예: not anonymous, relay fallback, limits)을 우선 배정하도록 outline/보강 프롬프트 수정.
 - 완료: 회귀 테스트 — "서버를 거치지 않는 P2P" 문장이 peer to peer 원문으로 기계 대조 통과, noNewClaim voice 결론 문장 생존, 인접 문단 iroh/릴레이 3회 반복 병합, "팀원만"→"팀원이" 고쳐 쓰기 거절, 한계 절 보강에 원문 제약 문장 전달. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-grounded-polish
+- 요구: 실측 글(FOlngaPv4LM) 결함 수정. (1) 문서의 부재·공백을 말하는 문장("문서에 없다/비어 있다/나와 있지 않다/알 수 없다/명시되지 않았다", "not documented")은 voice여도 부재 주장으로 보고 원문 대조 — 리뷰어가 원문 전체에서 해당 주제가 다뤄지는지 판정(quote가 나오면 위반→고쳐 쓰기: "문서에는 ~까지만 나온다"처럼 범위 한정). 기계 검사로 부재 표현을 검출해 리뷰어에게 별도 항목으로 묻는다. (2) 바로 이어지는 문장(같은 문단·인접 문장)이 같은 사실을 되풀이하면 병합(기존 섹션 병합의 사실 보존 확인 재사용). (3) 개요의 intro/정의 섹션에 대상의 정의 문장(무엇이고 무엇을 하게 해 주는가)이 원문 근거로 반드시 들어가게 — 검증 후 정의 문장이 없으면 1회 보강. (4) 한국어 글에서 번역 안 된 영어 일반명사구(예: "coding agents를", 고유명사·명령·코드·제품명 제외)와 번역투("~를 구동합니다" 류 작은 목록)를 AI 티/문체 검사에 추가 → 고쳐 쓰기. (5) 도입·결론의 출처 표기 문구("관련 보도를 근거로", "공식 문서와 릴리스 노트")가 실제 사용 출처 종류와 맞는지 기존 출처 종류 대조로 검사.
+- 완료: 회귀 테스트 — "내부 구현 세부 사항은 문서에 비어 있다"가 How it works 원문이 있으면 위반, 연속 두 문장 릴레이 폴백 반복 병합(사실 보존), 정의 문장 없으면 보강 호출, "coding agents를" 검출·"Claude Code"·"MCP"·명령은 제외, README가 주 출처인데 "관련 보도를 근거로"면 위반. `npm test`·`npm run typecheck` 통과.

@@ -71,7 +71,7 @@ const MENTION_PATTERNS: { kind: SourceKind; re: RegExp }[] = [
   { kind: 'blog', re: /공식\s*블로그|블로그\s*(?:글|포스트|게시물)|\bblog\s*post\b/i },
   { kind: 'docs', re: /공식\s*문서|문서(?!화|를\s*쓰|\s*작성)|\bdocs?\b|documentation/i },
   // 기사: 뉴스 기사 뜻일 때만(엔지니어·운전 "기사", "기사님/기사들"은 제외)
-  { kind: 'news', re: /(?:뉴스|관련|해당|이|그|위|원|최근|언론)\s?기사(?!님|단|들)|(?<![가-힣])기사(?:에\s?따르면|에서는?|에는|를\s?(?:보면|읽|참고|인용)|의\s?(?:내용|제목)|\s?(?:내용|제목|링크))|보도(?:에|된|자료|했)/i },
+  { kind: 'news', re: /(?:뉴스|관련|해당|이|그|위|원|최근|언론)\s?기사(?!님|단|들)|(?<![가-힣])기사(?:에\s?따르면|에서는?|에는|를\s?(?:보면|읽|참고|인용)|의\s?(?:내용|제목)|\s?(?:내용|제목|링크))|(?:관련|해당|언론|외신|최근)\s?보도|보도(?:에|된|자료|했|를|가|는|들|내용)/i },
 ];
 
 /** 표현 종류 → 근거 카드의 실제 종류 중 이것이면 맞는 것으로 인정. */
@@ -116,6 +116,22 @@ export function sourceKindViolations(text: string, cards: CardRef[]): string[] {
     if (!actual.some((k) => COMPATIBLE[m.kind].includes(k))) {
       out.push(`출처 종류 표현 불일치: "${m.match}"인데 근거 출처의 실제 종류는 ${actual.map((k) => SOURCE_KIND_LABEL[k]).join('/')}`);
     }
+  }
+  return out;
+}
+
+/** 글이 실제로 인용한 출처 종류 전체(사용 횟수 1 이상). 도입·결론의 출처 표기 문구가 이 중 하나와 맞아야 한다. */
+export function usedSourceKinds(usage: Map<SourceKind, number>): SourceKind[] {
+  return [...usage].filter(([, n]) => n > 0).map(([k]) => k);
+}
+
+/** 마커 없는 문장(도입·결론 등)의 출처 종류 표현이 글이 실제로 인용한 출처 종류와 맞는지. 위반 사유 목록(비면 통과). 인용된 출처가 없으면 검사하지 않는다. */
+export function attributionViolations(text: string, used: SourceKind[]): string[] {
+  if (used.length === 0) return [];
+  const out: string[] = [];
+  for (const m of findSourceKindMentions(text)) {
+    if (used.some((k) => COMPATIBLE[m.kind].includes(k))) continue;
+    out.push(`출처 종류 표현 불일치(글의 주 출처): "${m.match}"라고 썼지만 이 글이 실제로 인용한 출처는 ${used.map((k) => SOURCE_KIND_LABEL[k]).join('/')} — 그 종류로 쓰거나 "자료에서는"처럼 종류를 빼세요`);
   }
   return out;
 }

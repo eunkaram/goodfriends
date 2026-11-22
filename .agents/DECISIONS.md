@@ -27,3 +27,5 @@
 - 2026-11-21 ai-social-grounded-tuning: 1회차 FAIL('~할 때' 조건 미검출) → 2회차 PASS(낮음 6: 아니면↔아닌·때↔시 동의 표현 과잉 거절, 하이픈 이웃 이름 직접 일치 오탐, only 대상·not/never 강도 미비교, 섹션 중복 판정 호출 증가). 과잉 거절은 허위 게시가 아니라 수용.
 - 2026-11-21 ai-social-manual-repeat-2: grounded-tuning 재실행이 recentTexts(에이전트 상태의 이전 게시 발췌, ai-social/data/ 소관이라 직접 정리 불가) 제목 중복으로 폐기 → allowRepeat 범위를 자기 게시 발췌까지 확대. 자동 세션 영향 없음.
 - 2026-11-21 ai-social-manual-repeat-2: QA PASS(낮음 3: 사유 문구 70자 요약 절단, 겹침 출처 구분 없음, CLI는 원래 recentTexts 없음). 수용.
+- 2026-11-21 ai-social-grounded-polish: Bryan "남은 문제를 이어서" 승인. START=4d164d1 (01ede1f 뒤에 다른 세션의 bind 커밋 4d164d1이 있음 — 이 작업 범위 아님)
+- 2026-11-21 ai-social-grounded-polish: 1회차 FAIL(soft 위반이 delete 응답으로 삭제·폐기, 부재·영어 섞임 정규식 오탐) → 2회차 PASS(낮음 6: '필요 없습니다' 류 문서 부정 사실 오탐→과잉 삭제, 라운드 중 병합 되돌림 없음, article 출처 있으면 '관련 보도' 허용, rounds 4 가능). 모두 과잉 거절·정보 손실 쪽이라 수용.
