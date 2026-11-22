@@ -146,11 +146,20 @@ describe('WriterService', () => {
         expect(r.result.reasons.some((x) => x.startsWith('repeat-allowed'))).toBe(false);
       }
     });
-    it('true여도 ctx.recentTexts(피드·최근 게시 발췌) 중복은 그대로 폐기한다', async () => {
+    it('true: ctx.recentTexts(최근 게시 발췌)에 같은 제목 앞부분이 있어도 통과하고 사유에 겹침을 기록한다', async () => {
       const svc = make();
-      const r = await svc.produce(persona, 'qna', { dryRun: true }, { manual: manual(true), recentTexts: ['Ollama 새 버전 정리 — 어제 올린 글'] });
-      expect(r.result.status).toBe('discarded');
-      expect(r.result.reasons[0]).toMatch(/^repeated-title/);
+      const r = await svc.produce(persona, 'qna', { dryRun: true }, { manual: manual(true), recentTexts: ["Ollama 새 버전 정리 — 어제 올린 글"] });
+      expect(r.result.status).toBe('passed');
+      const note = svc.drafts.get(r.draft.id)!.reasons.find((x) => x.startsWith('repeat-allowed'));
+      expect(note).toMatch(/겹침/);
+    });
+    it('false·미지정: ctx.recentTexts 제목 중복은 그대로 repeated-title 폐기', async () => {
+      const svc = make();
+      for (const m of [manual(false), manual()]) {
+        const r = await svc.produce(persona, 'qna', { dryRun: true }, { manual: m, recentTexts: ["Ollama 새 버전 정리 — 어제 올린 글"] });
+        expect(r.result.status).toBe('discarded');
+        expect(r.result.reasons[0]).toMatch(/^repeated-title/);
+      }
     });
     it('자동 경로(manual 없음)는 변하지 않는다: 자기 초안 제목 중복 폐기', async () => {
       const svc = make();

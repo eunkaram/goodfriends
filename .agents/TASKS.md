@@ -20,6 +20,7 @@
 | ai-social-manual-repeat | 수동 주제 지정에 allowRepeat 옵션(기본 꺼짐) — 운영자가 같은 주제 재작성을 명시할 때만 자기 초안 제목 중복 검사 생략 (Bryan 요청 재실행용 2026-11-21) | 완료(1회차) | qa | .agents/qa/ai-social-manual-repeat-1.md |
 | ai-social-source-grounded | 원문 전체 기반 작성·원문 전체 대조 검증·삭제 대신 고쳐 쓰기·의견/설명 문장 보존·의미 중복·조건 묶임 검사 (Bryan 승인 A안 2026-11-21) | 완료(2회차) | qa | .agents/qa/ai-social-source-grounded-2.md |
 | ai-social-grounded-tuning | 약어·풀어쓰기 동치 기계 대조, voice 문장 quote 면제, 인접 문단 의미 중복, 한정어·조건 범위 고쳐 쓰기 재검사, 한계 절 원문 제약 우선 (Bryan 승인 2026-11-21) | 완료(2회차) | qa | .agents/qa/ai-social-grounded-tuning-2.md |
+| ai-social-manual-repeat-2 | allowRepeat 수동 요청이면 자기 최근 게시 발췌(recentTexts) 제목 중복 검사도 생략 — 겹치면 사유에 기록만 (재실행이 상태 발췌로 폐기됨, Bryan "진행해" 범위 2026-11-21) | 완료(1회차) | qa | .agents/qa/ai-social-manual-repeat-2-1.md |
 
 ## 작업 상세
 

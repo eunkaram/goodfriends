@@ -10,7 +10,7 @@ export interface ManualTopic {
   topic: string;
   /** seed URL(http/https). 1~MAX_SEED_URLS개 */
   urls: string[];
-  /** 운영자가 같은 주제 재작성을 명시 요청: 자기 passed 초안 제목과의 앞 12자 중복 검사만 생략(기본 false). 자동 세션은 쓰지 않는다. */
+  /** 운영자가 같은 주제 재작성을 명시 요청: 제목 앞 12자 중복 검사(자기 passed 초안·최근 게시 발췌)만 생략(기본 false). 자동 세션은 쓰지 않는다. */
   allowRepeat?: boolean;
 }
 

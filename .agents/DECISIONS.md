@@ -25,3 +25,5 @@
 - 2026-11-21 ai-social-source-grounded 2회차: QA PASS(낮음 5). 남은 경로(무관 quote+토큰, [F#] 카드 대체 시 의미 대조 없음)는 모두 리뷰어가 무근거 문장을 supported로 판정해야 성립 — 의미 판정은 리뷰어 신뢰가 기존 구조와 동일 수준이라 수용, 커밋 후 실측으로 확인. #4 근거 문구(2도메인=2문장 아님) 부정확하나 하한 미도입 판단은 유지.
 - 2026-11-21 ai-social-grounded-tuning: Bryan 승인(제안대로). START=5c47690
 - 2026-11-21 ai-social-grounded-tuning: 1회차 FAIL('~할 때' 조건 미검출) → 2회차 PASS(낮음 6: 아니면↔아닌·때↔시 동의 표현 과잉 거절, 하이픈 이웃 이름 직접 일치 오탐, only 대상·not/never 강도 미비교, 섹션 중복 판정 호출 증가). 과잉 거절은 허위 게시가 아니라 수용.
+- 2026-11-21 ai-social-manual-repeat-2: grounded-tuning 재실행이 recentTexts(에이전트 상태의 이전 게시 발췌, ai-social/data/ 소관이라 직접 정리 불가) 제목 중복으로 폐기 → allowRepeat 범위를 자기 게시 발췌까지 확대. 자동 세션 영향 없음.
+- 2026-11-21 ai-social-manual-repeat-2: QA PASS(낮음 3: 사유 문구 70자 요약 절단, 겹침 출처 구분 없음, CLI는 원래 recentTexts 없음). 수용.

@@ -70,16 +70,17 @@ export class WriterService {
     mode: PublishMode,
     ctx: { recentTexts?: string[]; feed?: FeedReader; /** 수동 주제 지정(주제 선정 대신 seed URL 사용) */ manual?: ManualTopic } = {}
   ): Promise<WriterOutcome> {
-    // allowRepeat(수동 주제 지정만): 자기 passed 초안 제목 비교만 생략한다. 피드·최근 게시 발췌(ctx.recentTexts) 기반 검사는 그대로.
+    // allowRepeat(수동 주제 지정만): 제목 중복 게이트(run.ts)를 통째로 생략한다 = 자기 passed 초안 제목(ownTitles)과
+    // 에이전트 상태의 자기 최근 게시 발췌(ctx.recentTexts) 모두 넘기지 않는다. 겹침 여부는 repeat-allowed 사유에만 기록.
     const allowRepeat = ctx.manual?.allowRepeat === true;
     const ownTitles = this.drafts.recentPassedTitles(persona.id);
-    const recentTexts = [...(ctx.recentTexts ?? []), ...(allowRepeat ? [] : ownTitles)];
+    const recentTexts = allowRepeat ? [] : [...(ctx.recentTexts ?? []), ...ownTitles];
     // 글쓰기는 프로세스 전체에서 동시에 1개. 데드라인은 락을 잡은 뒤부터 센다(대기 시간 제외).
     const result = await this.mutex.run(() => runWriterPipeline(persona, category, { ...this.deps, feed: ctx.feed, recentTexts, manual: ctx.manual }));
 
     if (allowRepeat) {
-      const overlap = result.title ? isRepeatedTitle(result.title, ownTitles) : false;
-      const note = `repeat-allowed: 운영자 요청(allowRepeat)으로 자기 passed 초안 제목 중복 검사를 생략함${overlap ? ' (최근 초안과 제목 앞부분이 겹침)' : ''}`;
+      const overlap = result.title ? isRepeatedTitle(result.title, [...ownTitles, ...(ctx.recentTexts ?? [])]) : false;
+      const note = `repeat-allowed: 운영자 요청(allowRepeat)으로 제목 중복 검사(자기 passed 초안·최근 게시 글)를 생략함${overlap ? ' (최근 초안 또는 최근 게시 글과 제목 앞부분이 겹침)' : ''}`;
       result.reasons = [...result.reasons, note];
       console.error(`[writer] ${persona.nickname}: ${note}`);
     }
