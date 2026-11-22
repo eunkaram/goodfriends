@@ -7,7 +7,7 @@ import { AI_TELL_BAN_TEXT } from './outline.js';
 import type { AgentPersona } from '../types.js';
 import { getBlogStyle, loadBlogStyles, renderStyleBlock, pickFrame, type BlogStyle } from '../personas/blog-styles.js';
 import {
-  REWRITE_DUPLICATE_THRESHOLD, addedConnectives, findAbsenceClaim, isSoftReason, brokenCommandReasons, buildFactBundles, distinctDomains, findAiTells, hasExperienceClaim, findStyleViolations, headingViolations, isNearDuplicate, polishDraft, sentenceSimilarity,
+  REWRITE_DUPLICATE_THRESHOLD, addedConnectives, claimsDiffer, findAbsenceClaim, isSoftReason, brokenCommandReasons, buildFactBundles, distinctDomains, findAiTells, hasExperienceClaim, findStyleViolations, headingViolations, isNearDuplicate, polishDraft, sentenceSimilarity,
   startsDangling, titleViolations, unitKey, type PolishReport,
 } from './quality.js';
 import { attributionViolations, cardSourceKind, detectSourceKind, usedSourceKinds, sourceKindViolations, type SourceKind } from './source-kind.js';
@@ -503,11 +503,47 @@ interface EvalOpts {
   sources?: ResearchSource[];
   /** true면 같은 섹션 안(인접 문단 포함)의 의미 중복을 섹션 단위로 한 번 더 판정한다(리뷰어 배치 경계·sameAs 누락 보완). */
   sectionDedup?: boolean;
+  /** 의미 중복 판정 기록(운영자가 왜 중복이 남았는지 보는 용도). 있으면 섹션별 판정을 남긴다. */
+  trace?: DedupTrace;
+}
+
+/** 중복 정리 단계별 진단 기록(review.dedupTrace). 단계가 실행됐나·후보였나·판정·거절 사유. */
+export interface DedupTrace {
+  /** 섹션 의미 중복 판정 실행 횟수(평가마다 1회씩 센다) */
+  evals: number;
+  /** 평가마다 섹션별 판정 */
+  sections: {
+    eval: number;
+    /** 섹션 번호(1부터) */
+    section: number;
+    /** 이 섹션의 문장 수 / 그중 위반 없음(판정 대상) 문장 수 */
+    sentences: number;
+    clean: number;
+    /** 핵심어가 둘 이상 겹치는 문장 쌍이 있어 LLM 판정을 했나 */
+    candidate: boolean;
+    /** LLM이 묶은 문장들 */
+    groups: string[][];
+    /** 바로 이어지는 문장 쌍 중 핵심어 겹침이 커 2차 판정한 쌍과 결과 */
+    adjacent?: { earlier: string; later: string; verdict: 'merge' | 'keep' }[];
+    note?: string;
+  }[];
+  /** 병합 시도 결과 */
+  merges: { stage: 'section' | 'final' | 'voice'; members: string[]; result: 'merged' | 'rejected' | 'reverted'; reason?: string }[];
+  /** voice 재진술 정리 단계 */
+  voice?: {
+    ran: boolean;
+    /** 핵심어 겹침으로 고른 후보 수 */
+    candidates: number;
+    judged?: { earlier: string; later: string; shared: number; ratio: number; verdict: 'delete' | 'merge' | 'keep' | 'unjudged' }[];
+    /** 판정은 났으나 역할 보호 등으로 정리하지 않은 후보 */
+    protected?: string[];
+    note?: string;
+  };
 }
 
 const DUP_STOP = new Set(['the', 'and', 'for', 'that', 'with', 'this', 'are', 'was', 'you', 'your', 'its', 'can', 'will', 'from', 'has', 'have', 'not', 'but', 'when', 'then', 'also', 'into', 'than']);
 /** 중복 후보 판별용 키워드: 영문 3자+ 단어, 한글 3자+ 단어(끝 조사 제거). */
-function dupKeywords(text: string): Set<string> {
+export function dupKeywords(text: string): Set<string> {
   const out = new Set<string>();
   for (const w of text.normalize('NFKC').toLowerCase().match(/[a-z0-9]{3,}|[가-힣]{2,}/g) ?? []) {
     const k = /^[가-힣]/.test(w) ? w.replace(/(?:으로|에서|이라|은|는|이|가|을|를|과|와|에|의|로|도|만)$/, '') : w;
@@ -516,6 +552,9 @@ function dupKeywords(text: string): Set<string> {
   return out;
 }
 const DUP_SHARED_MIN = 2;
+/** 바로 이어지는 두 문장 2차 판정 후보 기준: 공유 핵심어 수·짧은 쪽 대비 비율 */
+const ADJ_DUP_MIN_SHARED = 4;
+const ADJ_DUP_MIN_RATIO = 0.6;
 
 export function parseDuplicateGroups(raw: string, n: number): number[][] | null {
   const data = parseJsonLoose(raw);
@@ -746,10 +785,15 @@ async function evaluate(draft: Draft, cards: Map<string, CardRef>, deps: WriterD
   });
   // 섹션 단위 의미 중복: 같은 섹션의 위반 없는 문장 중 핵심어가 둘 이상 겹치는 쌍이 있는 섹션만 한 번 더 판정한다(섹션마다 최대 1회 — 뒤쪽 섹션이 밀리지 않게 상한은 섹션 수)
   if (opts.sectionDedup) {
+    if (opts.trace) opts.trace.evals++;
     const secs = [...new Set(entries.map((e) => (e.ref.kind === 'sentence' ? e.ref.s : -1)).filter((x) => x >= 0))];
     for (const sIdx of secs) {
-      const idxs = entries.map((e, i) => i).filter((i) => entries[i].ref.kind === 'sentence' && (entries[i].ref as { s: number }).s === sIdx && clean.has(i) && !entries[i].code);
-      if (idxs.length < 2) continue;
+      const allIdx = entries.map((e, i) => i).filter((i) => entries[i].ref.kind === 'sentence' && (entries[i].ref as { s: number }).s === sIdx && !entries[i].code);
+      const idxs = allIdx.filter((i) => clean.has(i));
+      const tr = opts.trace;
+      const rec: DedupTrace['sections'][number] = { eval: tr?.evals ?? 0, section: sIdx + 1, sentences: allIdx.length, clean: idxs.length, candidate: false, groups: [] };
+      tr?.sections.push(rec);
+      if (idxs.length < 2) { rec.note = '위반 없는 문장이 2개 미만이라 판정 안 함'; continue; }
       const kw = idxs.map((i) => dupKeywords(entries[i].entry.text));
       let candidate = false;
       for (let a = 0; a < idxs.length && !candidate; a++) {
@@ -759,7 +803,8 @@ async function evaluate(draft: Draft, cards: Map<string, CardRef>, deps: WriterD
           if (shared >= DUP_SHARED_MIN) { candidate = true; break; }
         }
       }
-      if (!candidate) continue;
+      if (!candidate) { rec.note = '핵심어가 둘 이상 겹치는 문장 쌍이 없어 판정 안 함'; continue; }
+      rec.candidate = true;
       for (const g of await sectionDuplicateGroups(idxs.map((i) => entries[i].entry.text), deps)) {
         const members = g.map((n) => idxs[n - 1]);
         for (let m = 1; m < members.length; m++) {
@@ -768,6 +813,34 @@ async function evaluate(draft: Draft, cards: Map<string, CardRef>, deps: WriterD
           if (ri !== rj) parent.set(ri, rj);
         }
         members.forEach((x) => involved.add(x));
+        rec.groups.push(members.map((x) => entries[x].entry.text));
+      }
+      // 2차: 바로 이어지는 두 문장(문단 경계 포함)이 핵심어를 크게 공유하는데 묶이지 않았으면 쌍으로 다시 판정한다(섹션 단위 판정의 누락 보완)
+      const adj: { a: number; b: number; shared: number }[] = [];
+      for (let k = 0; k + 1 < idxs.length; k++) {
+        const a = idxs[k];
+        const b = idxs[k + 1];
+        if (b !== a + 1 || find(a) === find(b)) continue;
+        const isVoice = (i: number) => entries[i].entry.cardIds.length === 0 && !(entries[i].entry.srcIds?.length);
+        if (isVoice(a) && isVoice(b)) continue; // 근거 없는 voice끼리는 voice 재진술 정리 단계의 몫
+        if (claimsDiffer(entries[a].entry.text, entries[b].entry.text)) continue; // 숫자·부정이 다르면 다른 주장
+        let shared = 0;
+        for (const x of kw[k]) if (kw[k + 1].has(x)) shared++;
+        if (shared >= ADJ_DUP_MIN_SHARED && shared / Math.max(1, Math.min(kw[k].size, kw[k + 1].size)) >= ADJ_DUP_MIN_RATIO) adj.push({ a, b, shared });
+      }
+      if (adj.length > 0) {
+        rec.adjacent = [];
+        for (const x of adj) {
+          const pair = [entries[x.a].entry.text, entries[x.b].entry.text];
+          const same = (await sectionDuplicateGroups(pair, deps)).some((g) => g.length >= 2);
+          rec.adjacent.push({ earlier: pair[0], later: pair[1], verdict: same ? 'merge' : 'keep' });
+          if (!same) continue;
+          const ri = find(x.b);
+          const rj = find(x.a);
+          if (ri !== rj) parent.set(ri, rj);
+          involved.add(x.a);
+          involved.add(x.b);
+        }
       }
     }
   }
@@ -1079,7 +1152,8 @@ export function lostQualifiers(original: string, rewritten: string, reviewerReas
       continue;
     }
     b = b.filter((x) => !flagged(x));
-    if (opts.collapse) b = b.filter((x, i) => b.findIndex((y) => y.kind === x.kind && y.key === x.key && (x.key !== '' || y.snippet === x.snippet)) === i);
+    // 병합: 같은 항목이 여러 원문장에 겹쳐도 한 번만 요구한다. 부정은 어형("않는다는"/"않는다고")이 달라도 같은 종류면 한 항목(재진술 문장끼리는 부정 어미가 서로 다르다)
+    if (opts.collapse) b = b.filter((x, i) => b.findIndex((y) => y.kind === x.kind && y.key === x.key && (x.key !== '' || cat === 'negation' || y.snippet === x.snippet)) === i);
     const pool = [...a];
     const missing: QualMatch[] = [];
     for (const o of b) {
@@ -1126,7 +1200,9 @@ async function applyFixes(
   prune = false,
   style?: BlogStyle,
   ctx: FixCtx = { sources: [] },
-  merges: MergeGroup[] = []
+  merges: MergeGroup[] = [],
+  /** 병합 시도(성공·거절)를 기록할 진단 기록과 단계 */
+  traceTo?: { trace: DedupTrace; stage: 'section' | 'final' | 'voice' }
 ): Promise<{ draft: Draft; fixes: FixRecord[]; merged: MergeRecord[] }> {
   const next: Draft = JSON.parse(JSON.stringify(draft));
   const fixes: FixRecord[] = [];
@@ -1161,23 +1237,27 @@ async function applyFixes(
   // 의미 중복 병합: 묶음마다 병합 문장을 먼저 받고(실패하면 묶음 유지), keeper 자리에 넣고 나머지는 지운다
   if (!prune) {
     for (const g of merges) {
+      const note = (result: 'merged' | 'rejected', reason?: string) => traceTo?.trace.merges.push({ stage: traceTo.stage, members: g.texts, result, ...(reason ? { reason } : {}) });
       const text = await mergeSentences(g, draft, cards, persona, deps, style, ctx);
-      if (!text) continue;
+      if (!text) { note('rejected', '병합 LLM 응답이 없거나 읽을 수 없음'); continue; }
       const missing = mergeLosses(g.texts, text);
       if (missing.length > 0) {
         deps.log?.(`[verify] 병합문이 원 문장의 정보를 빠뜨려 거절: ${missing.join(' / ')}`);
+        note('rejected', `병합문이 원 문장의 정보를 빠뜨림: ${missing.join(' / ')}`);
         continue; // 원 문장들 유지(정보 손실 방지)
       }
       if (g.strictConditions) {
         const added = conditionLinksAdded(g.texts, text);
         if (added.length > 0) {
           deps.log?.(`[verify] 병합문이 원 문장에 없던 조건·인과 연결을 만들어 거절: ${added.join(' / ')}`);
+          note('rejected', `병합문이 새 조건·인과 연결을 만듦: ${added.join(' / ')}`);
           continue;
         }
       }
       ops.push({ unit: g.keeper, pre: { action: 'rewrite', text }, group: g });
       for (const o of g.others) ops.push({ unit: o, pre: { action: 'drop' }, group: g });
       merged.push({ members: g.texts, merged: text });
+      note('merged');
     }
   }
 
@@ -1490,6 +1570,8 @@ export interface ReviewReport {
   definition?: { added?: string[]; gap?: string };
   /** voice 문장이 앞선 문장의 요지를 되풀이해 삭제하거나 앞 문장에 병합한 기록 */
   voiceDedup?: VoiceDupRecord[];
+  /** 중복 정리 단계별 진단(실행됐나·후보였나·판정·거절 사유) */
+  dedupTrace?: DedupTrace;
 }
 
 export interface VerifyResult {
@@ -1804,9 +1886,16 @@ async function dedupVoice(
   review: ReviewReport
 ): Promise<{ draft: Draft; evaluated?: EvalResult }> {
   const cands = voiceDupCandidates(draft);
-  if (cands.length === 0) return { draft };
+  const vt: NonNullable<DedupTrace['voice']> = { ran: true, candidates: cands.length };
+  if (review.dedupTrace) review.dedupTrace.voice = vt;
+  if (cands.length === 0) {
+    const nVoice = listSentences(draft).filter((u) => isVoiceSentence(u.sentence)).length;
+    vt.note = `후보 0 — 근거 마커 없는 voice 문장 ${nVoice}개 중 앞 문장과 핵심어 ${VOICE_DUP_MIN_SHARED}개 이상·비율 ${VOICE_DUP_MIN_RATIO} 이상 겹치는 것이 없음(근거 마커가 달린 fact 문장은 이 단계 대상이 아님)`;
+    return { draft };
+  }
   const textAt = (u: { s: number; p: number; q: number }) => draft.sections[u.s].paragraphs[u.p][u.q].text;
   const verdicts = await judgeVoiceDups(cands.map((c) => ({ earlier: textAt(c.earlier), later: textAt(c.later) })), deps);
+  vt.judged = cands.map((c, i) => ({ earlier: textAt(c.earlier), later: textAt(c.later), shared: c.shared, ratio: Math.round(c.ratio * 100) / 100, verdict: verdicts.get(i + 1) ?? 'keep' }));
 
   // 계획: 문서 순서대로, 섹션 역할 보호를 시뮬레이션하며 정한다
   const removed = new Set<string>();
@@ -1833,8 +1922,8 @@ async function dedupVoice(
     if (action === 'delete' && mergeLosses([textAt(later)], earlierText, { collapse: false }).length > 0) action = 'merge';
     // 역할 보호: 섹션이 비거나 tradeoff·opinion의 voice가 0이 되면 정리하지 않는다
     const sec = draft.sections[later.s];
-    if (remaining[later.s] <= 1) return;
-    if (sec.role && (KEEP_VOICE_ROLES as readonly string[]).includes(sec.role) && voiceLeft[later.s] <= 1) return;
+    if (remaining[later.s] <= 1) { (vt.protected ??= []).push(`${textAt(later)} — 섹션이 비게 되어 유지`); return; }
+    if (sec.role && (KEEP_VOICE_ROLES as readonly string[]).includes(sec.role) && voiceLeft[later.s] <= 1) { (vt.protected ??= []).push(`${textAt(later)} — ${sec.role} 섹션의 마지막 voice 문장이라 유지`); return; }
     remaining[later.s]--;
     voiceLeft[later.s]--;
     removed.add(lk);
@@ -1846,7 +1935,7 @@ async function dedupVoice(
       mergeByKeeper.set(refKey(e), g);
     }
   });
-  if (deletes.length === 0 && mergeByKeeper.size === 0) return { draft };
+  if (deletes.length === 0 && mergeByKeeper.size === 0) { vt.note = '판정 결과 정리할 문장 없음(모두 keep이거나 판정 불가)'; return { draft }; }
 
   // 삭제 대상은 계획 위치의 문장에 임시 표식을 달아 병합으로 인덱스가 밀려도 그 문장 자체를 추적한다(텍스트 검색 금지)
   const tagged: Draft = JSON.parse(JSON.stringify(draft));
@@ -1863,7 +1952,7 @@ async function dedupVoice(
       texts: [textAt(g.keeper), ...g.others.map(textAt)],
       strictConditions: true,
     }));
-    const fixed = await applyFixes(tagged, [], cards, persona, deps, false, style, ctx, groups);
+    const fixed = await applyFixes(tagged, [], cards, persona, deps, false, style, ctx, groups, review.dedupTrace ? { trace: review.dedupTrace, stage: 'voice' } : undefined);
     if (fixed.merged.length > 0) {
       const ev = await evaluate(fixed.draft, cards, deps, { ...evalOpts, sectionDedup: false });
       if (ev.violations.length === 0) {
@@ -1873,7 +1962,10 @@ async function dedupVoice(
         review.fixes.push(...fixed.fixes);
         review.merges = [...(review.merges ?? []), ...fixed.merged];
         for (const m of fixed.merged) records.push({ action: 'merge', kept: m.merged, removed: m.members.slice(1).join(' / ') });
-      } else deps.log?.('[verify] voice 중복 병합문이 재평가를 통과하지 못해 병합을 되돌림(원 문장 유지)');
+      } else {
+        deps.log?.('[verify] voice 중복 병합문이 재평가를 통과하지 못해 병합을 되돌림(원 문장 유지)');
+        for (const m of fixed.merged) review.dedupTrace?.merges.push({ stage: 'voice', members: m.members, result: 'reverted', reason: '병합문이 재평가(리뷰어·원문 대조)를 통과하지 못함' });
+      }
     }
   }
   // 삭제: 병합이 실패했거나 되돌려진 묶음의 뒤 문장은 이 목록에 없으므로 그대로 남는다. 삭제는 남는 문장을 바꾸지 않아 재평가가 필요 없다
@@ -1916,6 +2008,8 @@ export async function verifyDraft(
   const bundleOf = buildFactBundles(new Map([...cards].map(([id, c]) => [id, c.card.quote])));
   const style: BlogStyle | undefined = deps.style === null ? undefined : deps.style ?? loadBlogStyles()[persona.id];
   const review: ReviewReport = { invalidCards: [], sentences: [], fixes: [], rounds: 0 };
+  const trace: DedupTrace = { evals: 0, sections: [], merges: [] };
+  review.dedupTrace = trace;
   let draft: Draft = JSON.parse(JSON.stringify(inputDraft));
   const discard = (reasons: string[]): VerifyResult => {
     clearOrphanMarks(draft);
@@ -1933,6 +2027,9 @@ export async function verifyDraft(
       tidied: (review.polish?.tidied ?? 0) + r.tidied,
       ...((review.polish?.removedAnnouncements?.length ?? 0) + (r.removedAnnouncements?.length ?? 0) > 0
         ? { removedAnnouncements: [...(review.polish?.removedAnnouncements ?? []), ...(r.removedAnnouncements ?? [])] }
+        : {}),
+      ...((review.polish?.removedHeadingEchoes?.length ?? 0) + (r.removedHeadingEchoes?.length ?? 0) > 0
+        ? { removedHeadingEchoes: [...(review.polish?.removedHeadingEchoes ?? []), ...(r.removedHeadingEchoes ?? [])] }
         : {}),
       ...((review.polish?.mergedParagraphs ?? 0) + (r.mergedParagraphs ?? 0) > 0 ? { mergedParagraphs: (review.polish?.mergedParagraphs ?? 0) + (r.mergedParagraphs ?? 0) } : {}),
     };
@@ -1999,13 +2096,13 @@ export async function verifyDraft(
   //    5) 삭제로 문맥이 끊긴 문단은 다시 이어 쓰고 재평가한다(실패하면 그 문단 삭제). 6) 의견·한계 섹션이 비면 원문 근거로 보강.
   let result: EvalResult;
   try {
-    const evalOpts = { style, sources: bundle.sources, sectionDedup: true };
+    const evalOpts = { style, sources: bundle.sources, sectionDedup: true, trace };
     result = await evaluate(draft, cards, deps, evalOpts);
     review.rounds = 1;
     review.sentences = result.sentences;
     factStats = result.factStats;
     for (let attempt = 0; attempt < MAX_REWRITE_ROUNDS && (result.violations.length > 0 || result.merges.length > 0); attempt++) {
-      const fixed = await applyFixes(draft, result.violations, cards, persona, deps, false, style, ctx, result.merges);
+      const fixed = await applyFixes(draft, result.violations, cards, persona, deps, false, style, ctx, result.merges, { trace, stage: 'section' });
       draft = fixed.draft;
       review.fixes.push(...fixed.fixes);
       if (fixed.merged.length > 0) review.merges = [...(review.merges ?? []), ...fixed.merged];
@@ -2020,7 +2117,7 @@ export async function verifyDraft(
     // 고쳐 쓰기 라운드가 끝난 뒤의 마지막 평가에서 새로 드러난 같은 사실 묶음(위반 없는 문장끼리)은 한 번 더 병합하고 재평가한다
     // (처음 평가에서 위반이 있어 묶이지 못한 문장이 고쳐진 뒤에야 중복으로 드러나는 경우: 연속 두 문장 되풀이)
     if (result.merges.length > 0) {
-      const fixed = await applyFixes(draft, [], cards, persona, deps, false, style, ctx, result.merges);
+      const fixed = await applyFixes(draft, [], cards, persona, deps, false, style, ctx, result.merges, { trace, stage: 'final' });
       if (fixed.merged.length > 0) {
         const before = { draft, result, fixes: review.fixes.length, merges: review.merges, sentences: review.sentences, factStats };
         draft = fixed.draft;
@@ -2041,6 +2138,7 @@ export async function verifyDraft(
           review.sentences = before.sentences;
           factStats = before.factStats;
           deps.log?.('[verify] 병합문이 재평가를 통과하지 못해 병합을 되돌림(원 문장 유지)');
+          for (const m of fixed.merged) trace.merges.push({ stage: 'final', members: m.members, result: 'reverted', reason: '병합문이 재평가(리뷰어·원문 대조)를 통과하지 못함' });
         }
       }
     }

@@ -31,3 +31,5 @@
 - 2026-11-21 ai-social-grounded-polish: 1회차 FAIL(soft 위반이 delete 응답으로 삭제·폐기, 부재·영어 섞임 정규식 오탐) → 2회차 PASS(낮음 6: '필요 없습니다' 류 문서 부정 사실 오탐→과잉 삭제, 라운드 중 병합 되돌림 없음, article 출처 있으면 '관련 보도' 허용, rounds 4 가능). 모두 과잉 거절·정보 손실 쪽이라 수용.
 - 2026-11-22 ai-social-voice-dedup: Bryan "1번 한번더 고쳐" 승인. START=112cb10
 - 2026-11-22 ai-social-voice-dedup: 1회차 FAIL(delete 강등 검사가 조건 2개 이상에서 collapse로 뚫림) → 2회차 PASS(낮음 4: 병합 거절 시 중복 잔존 기록 없음, rounds 증분, 어휘 휴리스틱 오탐 여지 — 모두 보수적). 수용.
+- 2026-11-22 ai-social-dedup-diagnose: voice-dedup 커밋 후 실측 글에 소제목 반복 회귀, review.voiceDedup=null(미발동), 같은 사실 연속 재진술 잔존. 1번 수정 미완료로 보고 같은 범위에서 진단 작업. START=d597e05
+- 2026-11-22 ai-social-dedup-diagnose: QA PASS(낮음 6). 원인: 소제목 에코는 모델의 규칙 위반+제거 장치 부재, voiceDedup 후보 0, 재진술 병합은 mergeLosses 부정 어형별 요구 버그로 항상 거절. #1(같은 종류 부정 어형 2개 중 하나 누락 통과)은 병합문 재평가(리뷰어 원문 대조)가 뒤집힌 의미를 distorted로 잡는 전제로 수용.

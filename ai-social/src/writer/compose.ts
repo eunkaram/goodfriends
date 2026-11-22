@@ -9,6 +9,7 @@ import { getBlogStyle, renderStyleBlock, type BlogStyle } from '../personas/blog
 import type { AgentPersona } from '../types.js';
 import { AI_TELL_BAN_TEXT, BLOG_STYLE_GUIDE, type Outline } from './outline.js';
 import type { ResearchBundle } from './types.js';
+import { stripHeadingEchoes } from './quality.js';
 import {
   DATA_ONLY_NOTICE,
   buildCardRefs,
@@ -153,6 +154,10 @@ export async function composeDraft(
       const sec = outline.sections[i];
       const text = bySection.get(i + 1);
       const paragraphs = text ? splitLongParagraphs(parseSectionText(text, new Set(sec.factIds), { inlineCode: style.inlineCode, allowedSources })) : [];
+      // 모델이 소제목 줄을 본문 첫 줄에 에코하면(규칙 10 위반) 그 줄은 소제목이지 본문이 아니다
+      const echoed = stripHeadingEchoes(paragraphs, sec.heading ? cleanMarkdownLine(sec.heading) : undefined);
+      if (echoed.length > 0) deps.log?.(`[compose] 섹션 ${i + 1}: 본문에 되풀이된 소제목 줄 제거: ${echoed.join(' / ')}`);
+      for (let k = paragraphs.length - 1; k >= 0; k--) if (paragraphs[k].length === 0) paragraphs.splice(k, 1);
       if (paragraphs.length === 0) {
         missing.push(i + 1);
         continue;

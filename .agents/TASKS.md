@@ -23,6 +23,7 @@
 | ai-social-manual-repeat-2 | allowRepeat 수동 요청이면 자기 최근 게시 발췌(recentTexts) 제목 중복 검사도 생략 — 겹치면 사유에 기록만 (재실행이 상태 발췌로 폐기됨, Bryan "진행해" 범위 2026-11-21) | 완료(1회차) | qa | .agents/qa/ai-social-manual-repeat-2-1.md |
 | ai-social-grounded-polish | voice 문장의 "문서에 없다/비어 있다" 주장 원문 대조, 연속 문장 반복 병합, 정의 문장 필수, 영어 섞임·번역투 검사, 출처 표기 문구 정확성 (Bryan 승인 2026-11-21) | 완료(2회차) | qa | .agents/qa/ai-social-grounded-polish-2.md |
 | ai-social-voice-dedup | voice(의견·해석) 문장이 같은 글의 사실·다른 voice 문장을 되풀이하면 병합·삭제 — 섹션 안·섹션 간 (Bryan 승인 2026-11-22) | 완료(2회차) | qa | .agents/qa/ai-social-voice-dedup-2.md |
+| ai-social-dedup-diagnose | 실측(5iPJuK-2U3Y) 회귀: 소제목이 본문 첫 문장으로 반복("에이전트는 어떻게 대화하나."), voiceDedup 미발동·fact 재진술(원격 수락 2회·DO_NOT_TRACK 2회) 잔존 원인 진단·수정 (Bryan "1번 한번더" 범위 2026-11-22) | 완료(1회차) | qa | .agents/qa/ai-social-dedup-diagnose-1.md |
 
 ## 작업 상세
 

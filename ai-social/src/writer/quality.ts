@@ -204,7 +204,34 @@ export function isNearDuplicate(a: string, b: string, threshold = NEAR_DUPLICATE
   return short.length >= 20 && long.includes(short);
 }
 
+/** 문장이 소제목을 그대로(정규화 후 동일·거의 동일) 되풀이한 것인가. 소제목보다 훨씬 긴 문장은 아니다. */
+export function isHeadingEcho(sentence: string, heading: string): boolean {
+  const ns = normForSim(sentence);
+  const nh = normForSim(heading);
+  if (!ns || !nh) return false;
+  if (ns === nh) return true;
+  if (ns.length > nh.length * 1.35 + 2 || nh.length > ns.length * 1.35 + 2) return false;
+  return nh.length >= 4 && sentenceSimilarity(sentence, heading) >= 0.85;
+}
+
+/**
+ * 섹션 문단들에서 소제목을 되풀이한 문장(마침표가 붙은 소제목 줄 등)을 지운다(제자리). 명령 줄은 건드리지 않는다. 지운 문장 목록을 돌려준다.
+ * 모델이 소제목 줄을 본문에 에코하면 종결 부호 보정이 "소제목." 문장을 만들어 리뷰어 판정·원문 대조를 낭비하므로 기계로 걷는다.
+ */
+export function stripHeadingEchoes(paragraphs: DraftSentence[][], heading: string | undefined): string[] {
+  const removed: string[] = [];
+  if (!heading) return removed;
+  for (const para of paragraphs) {
+    for (let i = para.length - 1; i >= 0; i--) {
+      if (!para[i].code && isHeadingEcho(para[i].text, heading)) removed.unshift(...para.splice(i, 1).map((x) => x.text));
+    }
+  }
+  return removed;
+}
+
 export interface PolishReport {
+  /** 소제목을 그대로 되풀이해 지운 본문 문장 */
+  removedHeadingEchoes?: string[];
   /** 근접 중복으로 제거된 문장 */
   removedDuplicates: { removed: string; keptSimilarTo: string }[];
   /** 같은 섹션·같은 카드의 의미 중복을 하나로 합친 기록(합쳐져 사라진 문장) */
@@ -247,6 +274,8 @@ export function polishDraft(input: Draft, opts: PolishOptions = {}): { draft: Dr
         if (!para[i].text) para.splice(i, 1);
       }
     }
+    const echoes = stripHeadingEchoes(sec.paragraphs, sec.heading);
+    if (echoes.length > 0) report.removedHeadingEchoes = [...(report.removedHeadingEchoes ?? []), ...echoes];
     sec.paragraphs = sec.paragraphs.map((para) => {
       const out: DraftSentence[] = [];
       for (const s of para) {

@@ -1,6 +1,6 @@
 /** ai-social-source-grounded: 원문 전체 기반 작성·대조 검증, 고쳐 쓰기(삭제 대신), 의미 중복 병합, 조건 범위, 의견·한계 보강 (LLM·네트워크 모킹) */
 import { describe, it, expect } from 'vitest';
-import { englishMixReasons, translationeseReasons, findAbsenceClaim } from './quality.js';
+import { englishMixReasons, translationeseReasons, findAbsenceClaim, isHeadingEcho, stripHeadingEchoes, polishDraft } from './quality.js';
 import { attributionViolations, usedSourceKinds } from './source-kind.js';
 import { voiceDupCandidates, conditionLinksAdded, parseVoiceDupJudgement, mergeLosses, extractQualifiers, verifyDraft, buildReviewerPrompts, finalGate, parseReviewerResponse, machineCheck, lostQualifiers, parseDuplicateGroups } from './verify.js';
 import { composeDraft, buildComposeUserPrompt, buildComposeSystemPrompt } from './compose.js';
@@ -1092,5 +1092,143 @@ describe('ai-social-voice-dedup', () => {
     const llm = llmWith({ table: DEF_RV });
     await run(draftOf([[[S(DEF, ['S1'])]], [[S(BLOG_FACT, ['S2'])]]]), llm);
     expect(llm.calls.filter((c) => sys(c.messages).includes('재진술 검수자'))).toHaveLength(0);
+  });
+});
+
+describe('ai-social-dedup-diagnose', () => {
+  const QUOTE = "Messages to someone offline wait and go out when they're back.";
+  const R1 = '먼저, 원격 수락이 곧 에이전트 인수 인계를 의미하지는 않는다는 점이 문서에 명시되어 있습니다.';
+  const R2 = '원문에는 원격 수락이 에이전트 인수를 보장하지 않는다고 명시되어 있습니다.';
+  const RM = '원격 수락이 에이전트 인수 인계를 의미하거나 보장하지는 않는다고 문서에 명시되어 있습니다.';
+  const D1 = '원문에는 팀원만 서로 연결할 수 있다고 나와 있습니다.';
+  const D2 = '이 연결은 팀원이 아닌 사람에게는 열리지 않으며 컴퓨터는 자기 주인만 대변합니다.';
+  const MID = '에이전트 종류, 라우팅 경로, 지연 시간 등이 계정과 연결되어 수집됩니다.';
+  const FIRST = '장점으로는 팀원 간 중복 작업 감소가 있습니다.';
+  const q = { quote: QUOTE, sourceId: 'S1' };
+  const table: Record<string, Rv> = { ...DEF_RV, [R1]: q, [R2]: q, [RM]: q, [D1]: q, [D2]: q, [MID]: q, [FIRST]: q };
+  const roles = [{ role: 'intro' }, { role: 'tradeoff' }, { role: 'opinion' }];
+  // 실측 초안(draft-aysftk)의 한계 절 구조: 문단 경계로 이어진 두 문장(R1·R2)과, 한 문장을 사이에 둔 부분 중복(D1·D2). 실측의 DO_NOT_TRACK 문장은 원문 토큰이 필요해 같은 구조의 README 문장으로 바꿨다
+  const secs = () => [
+    [[S(DEF, ['S1'])]],
+    [[S(FIRST, ['S1'])], [S(R1, ['S1'])], [S(R2, ['S1']), S(D1, ['S1']), S(MID, ['S1'])], [S(D2, ['S1'])]],
+    [[S(BLOG_FACT, ['S2'])]],
+  ];
+  // 섹션 단위 판정은 놓치고(groups []), 둘만 보여 주는 2차 쌍 판정은 같은 사실로 본다
+  const pairAware = (m: any) => {
+    const lines = [...usr(m).matchAll(/^(\d+)\. (.*)$/gm)];
+    return JSON.stringify({ groups: lines.length === 2 ? [[1, 2]] : [] });
+  };
+
+  describe('1. 소제목 되풀이 문장', () => {
+    it('isHeadingEcho: 정규화 후 동일·거의 동일만 소제목 되풀이, 소제목을 포함한 긴 문장은 아님', () => {
+      expect(isHeadingEcho('에이전트는 어떻게 대화하나.', '에이전트는 어떻게 대화하나')).toBe(true);
+      expect(isHeadingEcho('설치와 설정.', '설치와 설정')).toBe(true);
+      expect(isHeadingEcho('장단점과 한계?', '장단점과 한계')).toBe(true);
+      expect(isHeadingEcho('정리.', '정리')).toBe(true);
+      expect(isHeadingEcho('설치와 설정을 마쳤다면 다음은 로그인입니다.', '설치와 설정')).toBe(false);
+      expect(isHeadingEcho('각 컴퓨터에는 작은 데몬이 하나씩 실행됩니다.', '에이전트는 어떻게 대화하나')).toBe(false);
+    });
+    it('stripHeadingEchoes: 명령 줄은 건드리지 않고 소제목 문장만 지운다', () => {
+      const paras = [[S('설치와 설정.')], [S('$ install'), S('설치와 설정.')]];
+      paras[1][0].code = true;
+      expect(stripHeadingEchoes(paras, '설치와 설정')).toEqual(['설치와 설정.', '설치와 설정.']);
+      expect(paras.flat().map((x) => x.text)).toEqual(['$ install']);
+      expect(stripHeadingEchoes(paras, undefined)).toEqual([]);
+    });
+    it('compose: 모델이 소제목 줄을 본문 첫 줄에 에코해도(마침표 유무 무관) 본문에 남지 않는다', async () => {
+      const outline = { title: 'T', angle: 'a', lengthHint: 'medium', sections: [
+        { heading: '에이전트는 어떻게 대화하나', role: 'how', size: 'long', purpose: 'p', factIds: ['F1'] },
+        { heading: '정리', role: 'opinion', size: 'short', purpose: 'p', factIds: ['F2'] },
+      ] } as any;
+      const llm = mockLlm(() => '=== 1 ===\n에이전트는 어떻게 대화하나\n\n각 컴퓨터에는 작은 데몬이 하나씩 실행됩니다. [F1]\n\n=== 2 ===\n정리.\n정리\n\n결론은 직접 확인하는 것입니다.');
+      const b = bundle();
+      const d = await composeDraft(b, outline, persona, { llm });
+      expect(d.sections[0].paragraphs.flat().map((x) => x.text)).toEqual(['각 컴퓨터에는 작은 데몬이 하나씩 실행됩니다.']);
+      expect(d.sections[1].paragraphs.flat().map((x) => x.text)).toEqual(['결론은 직접 확인하는 것입니다.']);
+    });
+    it('polishDraft 안전장치: 이미 들어온 "소제목." 문장을 기록과 함께 지운다(본문 렌더에 안 나옴)', () => {
+      const d = draftOf([[[S('왜 이 글을 쓰나.'), S(DEF, ['S1'])]], [[S('설치와 설정'), S(BLOG_FACT, ['S2'])]]]);
+      d.sections[0].heading = '왜 이 글을 쓰나';
+      d.sections[1].heading = '설치와 설정';
+      const { draft, report } = polishDraft(d);
+      expect(flat(draft)).toEqual([DEF, BLOG_FACT]);
+      expect(report.removedHeadingEchoes).toEqual(['왜 이 글을 쓰나.', '설치와 설정.']);
+    });
+    it('verifyDraft: 리뷰어 호출 전에 걷어 리뷰어 판정·원문 대조에 쓰이지 않고 review.polish에 기록된다', async () => {
+      const d = draftOf([[[S(DEF, ['S1'])]], [[S('장단점과 한계.'), S(FIRST, ['S1'])]], [[S(BLOG_FACT, ['S2'])]]], roles);
+      d.sections[1].heading = '장단점과 한계';
+      const llm = llmWith({ table });
+      const r = await run(d, llm);
+      expect(flat(r.draft)).not.toContain('장단점과 한계.');
+      expect(r.review.sentences.map((x) => x.sentence)).not.toContain('장단점과 한계.');
+      expect(r.review.polish?.removedHeadingEchoes).toEqual(['장단점과 한계.']);
+      expect(llm.calls.some((c) => usr(c.messages).includes('장단점과 한계.'))).toBe(false);
+    });
+  });
+
+  describe('2. voice 중복 정리 기록(review.dedupTrace.voice)', () => {
+    it('후보가 0이어도 실행 여부와 사유를 남긴다(voiceDedup은 비어 있어도 trace는 있다)', async () => {
+      const r = await run(draftOf(secs(), roles), llmWith({ table }));
+      expect(r.review.voiceDedup).toBeUndefined();
+      expect(r.review.dedupTrace?.voice?.ran).toBe(true);
+      expect(r.review.dedupTrace?.voice?.candidates).toBe(0);
+      expect(r.review.dedupTrace?.voice?.note).toContain('후보 0');
+    });
+    it('후보·판정(keep 포함)·역할 보호로 유지한 문장이 기록된다', async () => {
+      const VA = '릴레이 의존성과 주소 조회는 프라이버시를 중시하는 팀에게 확인이 필요한 부분입니다.';
+      const VB = '기본 주소 조회와 릴레이 의존성은 프라이버시가 엄격한 환경에서 확인이 필요한 부분입니다.';
+      const llm = llmWith({ table, voiceDup: (m) => JSON.stringify({ results: [...usr(m).matchAll(/^(\d+)\.\nA: /gm)].map((l) => ({ id: Number(l[1]), action: 'keep' })) }) });
+      const r = await run(draftOf([[[S(DEF, ['S1'])]], [[S(FIRST, ['S1'])], [S(VA)], [S(VB)]], [[S(BLOG_FACT, ['S2'])]]], roles), llm);
+      const v = r.review.dedupTrace!.voice!;
+      expect(v.candidates).toBeGreaterThan(0);
+      expect(v.judged?.[0]).toMatchObject({ later: VB, verdict: 'keep' });
+      expect(v.note).toContain('정리할 문장 없음');
+    });
+  });
+
+  describe('3. 같은 섹션의 인접 fact 재진술(문단 경계)', () => {
+    it('mergeLosses: 재진술 문장끼리 부정 어형이 달라도("않는다는"/"않는다고") 병합문에 같은 종류 부정이 하나 있으면 통과, 부정이 없으면 거절', () => {
+      expect(mergeLosses([R1, R2], RM)).toEqual([]);
+      expect(mergeLosses([R1, R2], '원격 수락이 에이전트 인수 인계를 의미한다고 문서에 명시되어 있습니다.').join()).toContain('부정');
+      expect(mergeLosses(['A는 안 됩니다.', 'B는 없습니다.'], 'A는 안 되고 B는 지원하지 않습니다.').join()).toContain('부정'); // 서로 다른 종류(안/없)는 각각 필요
+    });
+    it('섹션 단위 판정이 놓쳐도 이어지는 두 문장은 쌍으로 다시 판정해 병합하고, 판정·병합이 dedupTrace에 남는다', async () => {
+      const llm = llmWith({ table, dedup: pairAware, merger: () => JSON.stringify({ action: 'rewrite', text: `${RM} [S1]` }) });
+      const r = await run(draftOf(secs(), roles), llm);
+      expect(r.status).toBe('passed');
+      const out = flat(r.draft);
+      expect(out).toContain(RM);
+      expect(out).not.toContain(R1);
+      expect(out).not.toContain(R2);
+      const t = r.review.dedupTrace!;
+      expect(t.sections.find((x) => x.section === 2 && x.adjacent?.some((a) => a.earlier === R1))?.adjacent?.[0]).toMatchObject({ earlier: R1, later: R2, verdict: 'merge' });
+      expect(t.merges.find((x) => x.result === 'merged')?.members).toEqual([R1, R2]);
+    });
+    it('2차 판정이 keep이면 그대로 두고 keep과 사유가 기록된다 / 한 문장 건너 떨어진 D1·D2는 쌍 판정 대상이 아니다', async () => {
+      const llm = llmWith({ table, dedup: () => JSON.stringify({ groups: [] }) });
+      const r = await run(draftOf(secs(), roles), llm);
+      expect(flat(r.draft)).toEqual(expect.arrayContaining([R1, R2, D1, D2]));
+      const adj = r.review.dedupTrace!.sections.filter((x) => x.section === 2).flatMap((x) => x.adjacent ?? []);
+      expect(adj.length).toBeGreaterThan(0);
+      expect(adj.every((a) => a.verdict === 'keep')).toBe(true);
+      expect(adj.some((a) => a.earlier === D1 || a.later === D2)).toBe(false);
+      expect(r.review.dedupTrace!.sections.find((x) => x.section === 2)?.candidate).toBe(true);
+    });
+    it('병합문이 원 문장 정보를 빠뜨려 거절되면 이유가 dedupTrace.merges에 남고 원 문장은 유지된다', async () => {
+      const lossy = '원격 수락이 있습니다 [S1]';
+      const llm = llmWith({ table, dedup: pairAware, merger: () => JSON.stringify({ action: 'rewrite', text: lossy }) });
+      const r = await run(draftOf(secs(), roles), llm);
+      expect(flat(r.draft)).toEqual(expect.arrayContaining([R1, R2]));
+      const rej = r.review.dedupTrace!.merges.find((x) => x.result === 'rejected');
+      expect(rej?.members).toEqual([R1, R2]);
+      expect(rej?.reason).toBeTruthy();
+    });
+    it('근거 없는 voice 문장끼리의 인접 쌍은 2차 판정하지 않는다(voice 재진술 정리의 몫)', async () => {
+      const V1 = '릴레이 의존성과 주소 조회는 프라이버시를 중시하는 팀에게 확인이 필요한 부분입니다.';
+      const V2 = '기본 주소 조회와 릴레이 의존성은 프라이버시가 엄격한 환경에서 확인이 필요한 부분입니다.';
+      const llm = llmWith({ table, dedup: pairAware });
+      const r = await run(draftOf([[[S(DEF, ['S1'])]], [[S(FIRST, ['S1'])], [S(V1)], [S(V2)]], [[S(BLOG_FACT, ['S2'])]]], roles), llm);
+      expect(r.review.dedupTrace!.sections.flatMap((x) => x.adjacent ?? [])).toEqual([]);
+    });
   });
 });
