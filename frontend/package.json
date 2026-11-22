@@ -6,9 +6,9 @@
     "node": ">=20"
   },
   "scripts": {
-    "dev": "next dev -p ${PORT:-3012}",
+    "dev": "next dev -H 127.0.0.1 -p ${PORT:-3012}",
     "build": "next build",
-    "start": "next start -p ${PORT:-3012}",
+    "start": "next start -H 127.0.0.1 -p ${PORT:-3012}",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "playwright test"

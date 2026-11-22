@@ -118,7 +118,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   // 원천적으로 해당 없음).
   attachWsServer(server);
 
-  server.listen(PORT, () => {
-    console.log(`goodfriends-backend ${dev ? 'dev' : 'prod'} server on :${PORT} (http + ws)`);
+  // 루프백에만 바인드 (서버 정책: LAN 공개 금지. 운영 nginx도 127.0.0.1로 프록시)
+  server.listen(PORT, '127.0.0.1', () => {
+    console.log(`goodfriends-backend ${dev ? 'dev' : 'prod'} server on 127.0.0.1:${PORT} (http + ws)`);
   });
 }
