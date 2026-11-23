@@ -121,6 +121,8 @@ export interface CardRef {
   sourceKind?: SourceKind;
   /** 출처 원문(마크다운)의 인라인 코드 스팬·코드 블록 줄에서 뽑은 명령 후보. 명령 줄은 이 후보 또는 원문 한 줄 전체와 같아야 한다. */
   sourceCommands?: string[];
+  /** 본문에 주제 대상 이름이 없는 관련 출처(배경)의 카드. */
+  background?: boolean;
 }
 
 export function cardId(index: number): string {
@@ -133,7 +135,7 @@ export function buildCardRefs(bundle: ResearchBundle): Map<string, CardRef> {
   bundle.facts.forEach((card, i) => {
     const id = cardId(i);
     const src = byUrl.get(card.url);
-    map.set(id, { id, card, sourceText: src?.text ?? '', sourceId: src?.sourceId, sourceKind: detectSourceKind(card.url, src?.sourceId ?? ''), sourceCommands: src?.commands });
+    map.set(id, { id, card, sourceText: src?.text ?? '', sourceId: src?.sourceId, sourceKind: detectSourceKind(card.url, src?.sourceId ?? ''), sourceCommands: src?.commands, ...(src?.background ? { background: true } : {}) });
   });
   return map;
 }
@@ -171,7 +173,7 @@ export function renderCardsForPrompt(cards: CardRef[]): string {
       (c) =>
         `[${c.id}] 주장: ${defang(c.card.claim)}\n<원문>${defang(c.card.quote)}</원문>\n출처: ${defang(c.card.sourceTitle)}${
           c.card.publishedAt ? ` (${c.card.publishedAt.slice(0, 10)})` : ''
-        }${c.sourceKind ? ` [출처 종류: ${SOURCE_KIND_LABEL[c.sourceKind]}]` : ''}`
+        }${c.sourceKind ? ` [출처 종류: ${SOURCE_KIND_LABEL[c.sourceKind]}]` : ''}${c.background ? ' [배경 출처: 본문에 주제 대상 이름이 없음 — 주제 대상의 사실·한계처럼 쓰지 말고 일반 배경으로만]' : ''}`
     )
     .join('\n\n');
 }

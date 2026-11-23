@@ -34,7 +34,57 @@ export function titleViolations(title: string): string[] {
   if (t.length > 80) out.push('제목이 너무 길다(80자 이하)');
   if (hasExperienceClaim(t)) out.push('제목에 직접 해 봤다는 뜻의 표현("설치해 보니" 등) 금지 — 자료를 읽은 입장');
   if (isReportTitle(t)) out.push('보고서형 제목("X: Y 분석", "~ 개요" 등) 금지 — 사람이 쓴 블로그 제목처럼');
+  if (isSentenceTitle(t)) out.push('문장형 제목(마침표·"~합니다/~입니다/~했습니다"로 끝남) 금지 — 제목은 명사구·질문 등 제목답게');
+  if (isMetaTitle(t)) out.push('보고서·메타 제목("~를 참고하여", "~를 정리합니다", "~에 대해 알아보자" 등) 금지 — 글이 무엇을 하는지가 아니라 내용을 말하는 제목');
+  const srcName = sourceNameInTitle(t);
+  if (srcName) out.push(`제목에 출처 이름("${srcName}") 금지 — 주제 대상을 내세우고 출처 종류는 본문에서`);
   return out;
+}
+
+/** 문장처럼 끝나는 제목: 마침표, 또는 "~합니다/~입니다/~했습니다/~됩니다" 등 격식 서술형 종결. */
+export function isSentenceTitle(title: string): boolean {
+  const t = title.trim().replace(/["'”’)\]]+$/g, '');
+  if (/[.。]$/.test(t)) return true;
+  return /(?:습니다|입니다|합니다|됩니다|십니다|랍니다|해요|이에요|예요)[!.]?$/.test(t);
+}
+
+/** 글이 하는 일을 서술형으로 끝맺는 어미("정리합니다/살펴봅니다/알아보자/정리해 본다"). 제목이 이걸로 끝날 때만 메타 제목이다("메시지를 정리한 규칙" 같은 명사구는 통과). */
+const META_ENDING = '(?:합니다|한다|하겠습니다|하자|봅니다|본다|보겠습니다|봅시다|보자|보죠|드립니다|드리겠습니다|드려요)[.!]?';
+const META_VERB = '(?:정리|살펴|알아|짚어|분석|소개|다뤄|다루어|설명)(?:\\s*해)?';
+const META_TITLE_RES: RegExp[] = [
+  new RegExp(`(?:를|을)\\s*${META_VERB}\\s*${META_ENDING}$`),
+  new RegExp(`에\\s*(?:대해|대하여|관해|관하여)\\s*${META_VERB}\\s*${META_ENDING}$`),
+  /(?:알아보자|살펴보자|정리해\s*보자|짚어보자|알아봅시다|살펴봅시다|알아보겠습니다|살펴보겠습니다)[.!]?$/,
+  /(?:정리|살펴보기|알아보기|소개)해?\s*(?:본|봅)니다[.!]?$/,
+];
+/** "~를 참고하여 …를 정리합니다"·"~에 대해 알아보자"처럼 글이 하는 일을 말하는 보고서·메타 제목. */
+export function isMetaTitle(title: string): boolean {
+  const t = title.trim();
+  return META_TITLE_RES.some((re) => re.test(t));
+}
+
+const SRC_NOUN = '(?:웹\\s*문서|(?:관련|공식)\\s*(?:자료|문서|기사|웹\\s*페이지)|문서|자료|원문|기사|출처)';
+const SRC_REF = '참고(?:하여|해서|하고)'; // "참고해 만든"·"참고용" 같은 형태는 제외
+const SRC_REPORT = '(?:정리|살펴|분석|소개|설명|요약)'; // 출처를 보고 글이 하는 일(보고서·메타)
+// 낱말 경계·형태를 제한한다("문서를 읽고 쓰는 협업 도구", "README 본문에서 시작하는 …", "README 읽기 좋은 …", "자료를 참고해 만든 …"은 통과).
+// 애매한 일반 명사(문서·자료 등)는 보고 글이 하는 일(정리·살펴·분석…)과 함께 나올 때만 거절한다.
+const SOURCE_NAME_RES: RegExp[] = [
+  /\bREADME(?:\.md)?\s*(?:를|을)\s*(?:읽(?:고|어|은|으며)|보고|참고(?:하여|해서|하고)|정리|살펴)/i,
+  /\bREADME(?:\.md)?\s*(?:로|으로)\s*읽/i,
+  /\bREADME(?:\.md)?\s*(?:와|과|및)\s*(?:관련\s*)?(?:웹\s*)?(?:문서|자료|페이지)/i,
+  /\bREADME(?:\.md)?\s*(?:정리|요약|분석|리뷰)(?![가-힣])/i,
+  /(?:관련\s*)?웹\s*문서\s*(?:정리|요약)(?![가-힣])/,
+  new RegExp(`(?<![가-힣])${SRC_NOUN}\\s*(?:를|을)\\s*${SRC_REF}\\s*(?:\\S+\\s+){0,6}${SRC_REPORT}`),
+  new RegExp(`(?<![가-힣])${SRC_NOUN}\\s*(?:를|을)\\s*(?:읽고|보고)\\s*${SRC_REPORT}`),
+  /(?<![가-힣])(?:문서|자료|원문|기사|출처)에서\s*(?:\S+\s+){0,3}읽(?:다|었다|는다)[.!]?$/,
+];
+/** 제목에 출처 이름(README·관련 웹 문서·"문서에서 읽다" 등)을 내세웠으면 그 구절, 아니면 null. */
+export function sourceNameInTitle(title: string): string | null {
+  for (const re of SOURCE_NAME_RES) {
+    const m = re.exec(title);
+    if (m) return m[0].trim();
+  }
+  return null;
 }
 
 /** 보고서 명사로 끝나는 제목어. */
@@ -258,6 +308,22 @@ export function isHeadingEcho(sentence: string, heading: string): boolean {
   return nh.length >= 4 && sentenceSimilarity(sentence, heading) >= 0.85;
 }
 
+/** 소제목 뒤에 붙는 서술어뿐인 꼬리("이 있습니다", "를 살펴봅니다", "입니다", "에 대해 알아봅니다" …). 내용(새 정보)이 없다. */
+const BARE_PREDICATE_TAIL =
+  /^(?:(?:이|가|은|는|을|를|도|에\s*대해서?|에\s*대하여|에\s*관해서?|에\s*관하여|에\s*대한\s*(?:이야기|내용|설명))\s*)?(?:있(?:습니다|었습니다|다|어요)|(?:이|입)니다|이다|이에요|예요|(?:살펴|알아|짚어|정리|설명|소개|다뤄|다루어|이야기해)\s*(?:보겠습니다|봅니다|봅시다|본다|보자|보죠|드립니다|드리겠습니다|합니다|한다|하겠습니다)|다룹니다|다룬다|다루겠습니다)$/;
+
+/**
+ * 소제목에 서술어만 붙인 문장인가("구조상 확인해야 할 한계와 주의점이 있습니다."): 소제목으로 시작하고 남은 꼬리가
+ * "이 있습니다/를 살펴봅니다/입니다/에 대해 알아봅니다"뿐이라 새 내용이 없다. 꼬리에 다른 말이 있으면(실제 정보) 에코가 아니다.
+ */
+export function isPredicateOnlyHeadingEcho(sentence: string, heading: string): boolean {
+  const clean = (x: string) => x.normalize('NFC').trim().replace(/[\s.。!?？…:：]+$/g, '').replace(/^[#\-*\s]+/, '').replace(/\s+/g, ' ');
+  const s = clean(sentence);
+  const h = clean(heading);
+  if (h.length < 4 || s.length <= h.length || !s.startsWith(h)) return false;
+  return BARE_PREDICATE_TAIL.test(s.slice(h.length).trim());
+}
+
 /**
  * 섹션 문단들에서 소제목을 되풀이한 문장(마침표가 붙은 소제목 줄 등)을 지운다(제자리). 명령 줄은 건드리지 않는다. 지운 문장 목록을 돌려준다.
  * 모델이 소제목 줄을 본문에 에코하면 종결 부호 보정이 "소제목." 문장을 만들어 리뷰어 판정·원문 대조를 낭비하므로 기계로 걷는다.
@@ -267,7 +333,7 @@ export function stripHeadingEchoes(paragraphs: DraftSentence[][], heading: strin
   if (!heading) return removed;
   for (const para of paragraphs) {
     for (let i = para.length - 1; i >= 0; i--) {
-      if (!para[i].code && isHeadingEcho(para[i].text, heading)) removed.unshift(...para.splice(i, 1).map((x) => x.text));
+      if (!para[i].code && (isHeadingEcho(para[i].text, heading) || isPredicateOnlyHeadingEcho(para[i].text, heading))) removed.unshift(...para.splice(i, 1).map((x) => x.text));
     }
   }
   return removed;

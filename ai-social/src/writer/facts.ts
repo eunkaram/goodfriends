@@ -34,6 +34,157 @@ export interface FactsOptions {
   maxAttempts?: number;
 }
 
+/** 주제 대상 이름으로 쓰지 않는 일반어(소문자). 이것만으로 "주제를 다룬다"고 보지 않는다. */
+const GENERIC_TERMS = new Set([
+  'readme', 'docs', 'doc', 'documentation', 'github', 'gitlab', 'huggingface', 'com', 'www', 'http', 'https', 'html', 'md', 'blob', 'tree', 'main', 'master',
+  'the', 'and', 'for', 'with', 'how', 'what', 'why', 'new', 'show', 'ask', 'from', 'into', 'about', 'using', 'use', 'via',
+  'ai', 'llm', 'api', 'agent', 'agents', 'model', 'models', 'open', 'source', 'tool', 'tools', 'guide', 'blog', 'post', 'web', 'app',
+  'release', 'released', 'launch', 'update', 'version', 'introducing', 'announcing', 'paper',
+]);
+
+const GIT_HOSTS = /(?:^|\.)(?:github\.com|gitlab\.com|huggingface\.co)$/;
+
+/** 너무 흔해서 단독 1낱말로는 대상 이름·별칭 구실을 못 하는 낱말(필터가 사실상 무력화되므로 쓰지 않는다). */
+const COMMON_SINGLE = new Set([
+  'network', 'networks', 'app', 'apps', 'tool', 'tools', 'server', 'client', 'core', 'lib', 'library', 'cli', 'sdk', 'framework', 'platform',
+  'project', 'demo', 'docs', 'data', 'system', 'agent', 'agents', 'model', 'models', 'code', 'chat', 'bot', 'hub', 'kit', 'studio', 'cloud',
+  'web', 'site', 'test', 'example', 'examples', 'starter', 'template', 'engine', 'service', 'api', 'ai', 'llm', 'open', 'source', 'node', 'base',
+]);
+
+/** 한 낱말(버전 제외)짜리 이름이 흔한 일반어인가. */
+function isWeakSingle(p: string[], lowercaseOnly: boolean): boolean {
+  const names = p.filter((t) => !VERSION_TOKEN.test(t));
+  if (names.length !== 1) return false;
+  const w = names[0];
+  if (lowercaseOnly && w !== w.toLowerCase()) return false;
+  return COMMON_SINGLE.has(w.toLowerCase()) || GENERIC_TERMS.has(w.toLowerCase());
+}
+
+const VERSION_TOKEN = /^v?\d+(?:\.\d+)*[a-z]?$/i;
+
+/**
+ * 문자열에서 대상 이름 구(영문 고유명 덩어리)를 뽑는다(낱말 수 제한 없음, 버전 토큰은 이름 뒤에 붙여 둔다).
+ * 괄호 앞만 보고, 소문자 낱말·일반어에서 덩어리를 끊는다. 자동 모드는 위치와 상관없이 라틴 덩어리를 뽑되, 덩어리 안에서 일반어 뒤에 오는 이름("로컬 LLM Ollama")도 제목 앞 이름으로 인정한다.
+ * manual(수동 요청 topic)이면 사용자가 쓴 이름이므로 한 낱말·중간 위치도 모두 인정. URL의 owner·repo는 lenient로 소문자도 이름으로 쓴다.
+ * 한 낱말짜리 덩어리는 제목 맨 앞이거나 고유명다울 때(CamelCase·대문자 약어·숫자 섞임)만 인정.
+ */
+function latinPhrases(text: string, mode: 'auto' | 'manual' | 'lenient' = 'auto'): string[][] {
+  const out: string[][] = [];
+  const lenient = mode === 'lenient';
+  const manual = mode === 'manual';
+  const head = text.split(/[(（\[]/)[0];
+  let first = true;
+  for (const m of head.matchAll(/[A-Za-z0-9][A-Za-z0-9.+#]*(?:[ _-]+[A-Za-z0-9][A-Za-z0-9.+#]*)*/g)) {
+    const raw = m[0].split(/[ _-]+/).map((t) => t.replace(/[.]+$/, '')).filter(Boolean);
+    // 덩어리를 소문자 시작 낱말에서 끊는다(일반어는 끊는 말로 보고 버린다). 버전 토큰은 이름 뒤에서만 붙인다.
+    const runs: { toks: string[]; lead: boolean }[] = [];
+    let cur: string[] = [];
+    let onlyGenericBefore = true; // 이 덩어리에서 지금까지 일반어·버전만 나왔는가
+    let curLead = false;
+    const flush = () => {
+      if (cur.length) runs.push({ toks: cur, lead: curLead });
+      cur = [];
+    };
+    for (const t of raw) {
+      if (VERSION_TOKEN.test(t)) {
+        if (cur.length) cur.push(t);
+        continue;
+      }
+      if ((!lenient && !manual && /^[a-z]/.test(t) && !/[A-Z0-9]/.test(t.slice(1))) || GENERIC_TERMS.has(t.toLowerCase())) {
+        flush();
+        if (!GENERIC_TERMS.has(t.toLowerCase())) onlyGenericBefore = false;
+        continue;
+      }
+      if (cur.length === 0) curLead = onlyGenericBefore;
+      cur.push(t);
+      onlyGenericBefore = false;
+    }
+    flush();
+    for (const run of runs) {
+      const names = run.toks.filter((t) => !VERSION_TOKEN.test(t) && t.length >= 3);
+      if (names.length === 0) continue;
+      // 이름 낱말 사이에 끼어든 짧은 토큰(2자 이하)은 버리되 버전은 마지막 이름 뒤에 둔다
+      const lastName = run.toks.map((t, i) => (!VERSION_TOKEN.test(t) && t.length >= 3 ? i : -1)).reduce((x, y) => Math.max(x, y), -1);
+      const toks = run.toks.filter((t, i) => (VERSION_TOKEN.test(t) ? i > lastName : t.length >= 3));
+      const lone = runs.length === 1;
+      // 두 낱말 이상 이름은 제목 맨 앞 덩어리이거나 구두점으로 홀로 떨어진 덩어리일 때만(문장 중간의 "Secret Backchannel" 같은 구는 이름이 아니다)
+      const multiOk = lenient || manual || first || lone;
+      const distinctive = lenient || manual || (names.length >= 2 && multiOk) || /[a-z][A-Z]|^[A-Z]{3,}$|\d/.test(names[0]) || ((first || run.lead) && (raw[0] === run.toks[0] || run.lead));
+      if (distinctive) {
+        if (multiOk) out.push(toks);
+        else {
+          const one = names[0];
+          const v = toks[toks.indexOf(one) + 1];
+          out.push(v && VERSION_TOKEN.test(v) ? [one, v] : [one]);
+        }
+      }
+      first = false;
+    }
+  }
+  return out;
+}
+
+/**
+ * 글 주제 대상 이름(별칭 포함) 후보: 요청 주제 제목(괄호 앞)의 영문 이름, GitHub/GitLab/HF 주제 URL의 owner·repo.
+ * 이름 구는 낱말 수 제한 없이, 버전 토큰은 이름 뒤에 붙여 둔다(GPT-5.1 → ['GPT','5.1']).
+ * opts.manual: 수동 요청 topic이면 사용자가 쓴 이름이므로 위치·낱말 수·한 낱말 제한 없이 모두 인정.
+ * 한글뿐인 주제 등 이름을 못 뽑으면 빈 배열(= 관련성 검사를 하지 않는다).
+ */
+export function subjectTerms(topic: { title: string; url?: string }, opts: { manual?: boolean } = {}): string[][] {
+  // manual: 소문자 한 낱말 일반어("network")만 있으면 너무 흔해 이름으로 쓰지 않는다(필터 꺼짐 → 호출부가 표시).
+  const phrases = latinPhrases(topic.title, opts.manual ? 'manual' : 'auto').filter((p) => !(opts.manual && isWeakSingle(p, true)));
+  if (topic.url) {
+    try {
+      const u = new URL(topic.url);
+      if (GIT_HOSTS.test(u.hostname)) {
+        const [owner, repo] = u.pathname.split('/').filter(Boolean);
+        for (const seg of [owner, repo]) if (seg) phrases.push(...latinPhrases(seg, 'lenient').filter((p) => !isWeakSingle(p, false)));
+      }
+    } catch { /* URL이 아니면 건너뜀 */ }
+  }
+  const seen = new Set<string>();
+  return phrases.filter((p) => {
+    const k = p.join(' ').toLowerCase();
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const SEP = '[\\s_-]*';
+const norm = (v: string) => v.toLowerCase().replace(/^v/, '');
+
+/**
+ * 원문(제목+본문)이 주제 대상을 직접 다루는가(대소문자 무시, 낱말 사이 공백·하이픈·밑줄 허용 — "Reason Network"는 "reason-network"도 인정하지만 "for this reason, the network layer"처럼 흩어져 있으면 아님).
+ *  - 이름 낱말(버전 제외)이 인접한 구로 나오면 인정. 3낱말 이상이면 첫 2낱말 인접이거나 약어가 아닌 이웃 낱말 2개 인접이면 인정.
+ *  - 이름에 버전 토큰이 있으면: 이름 뒤에 같은 버전이 오거나 버전이 없는 이름 단독 언급만 인정(다른 버전 "GPT-4o"는 불인정).
+ * terms가 비어 있으면(이름을 못 뽑음) 판정하지 않고 true.
+ */
+export function mentionsSubject(text: string, terms: string[][]): boolean {
+  if (terms.length === 0) return true;
+  return terms.some((toks) => {
+    const names = toks.filter((t) => !VERSION_TOKEN.test(t));
+    const version = toks.find((t) => VERSION_TOKEN.test(t));
+    if (names.length === 0) return false;
+    const phrases: string[][] = [names.length <= 2 ? names : names.slice(0, 2)];
+    if (names.length >= 3) {
+      for (let i = 0; i + 1 < names.length; i++) {
+        if (![names[i], names[i + 1]].some((t) => /^[A-Z]{2,5}$/.test(t))) phrases.push([names[i], names[i + 1]]);
+      }
+    }
+    return phrases.some((ph) => {
+      const re = new RegExp(`(?<![A-Za-z0-9])${ph.map(escRe).join(SEP)}(?![A-Za-z0-9])`, 'gi');
+      for (const m of text.matchAll(re)) {
+        if (!version) return true;
+        const after = /^[\s_-]*(v?\d+(?:\.\d+)*[a-z]?)(?![A-Za-z0-9])/i.exec(text.slice(m.index! + m[0].length));
+        if (!after || norm(after[1]) === norm(version)) return true;
+      }
+      return false;
+    });
+  });
+}
+
 export interface FactsResult {
   bundle: ResearchBundle | null;
   /** bundle이 null일 때 사유 */
@@ -195,8 +346,14 @@ export async function buildResearchBundle(selection: TopicSelection, deps: Facts
 
   const sources: ResearchSource[] = [];
   const facts: FactCard[] = [];
+  const offTopic: NonNullable<ResearchBundle['offTopic']> = [];
   let attempts = 0;
   let topicOk = false;
+  // 주제 대상 이름: 주제 원문과 사용자가 직접 준 수동 seed는 검사하지 않고, 관련 후보(related)·보충 후보(rest)가 대상을 직접 다루는지 본다.
+  const terms = subjectTerms(selection.topic, { manual: selection.topic.sourceId === 'manual:seed' });
+
+  const subjectFilterOff = terms.length === 0;
+  if (subjectFilterOff) deps.log?.(`[facts] 주제 대상 이름·별칭을 못 뽑아 관련성 필터가 꺼짐(subject-filter-off): ${selection.topic.title}`);
 
   for (const cand of queue) {
     if (sources.length >= target || attempts >= maxAttempts) break;
@@ -205,6 +362,22 @@ export async function buildResearchBundle(selection: TopicSelection, deps: Facts
     if (!article) {
       deps.log?.(`[facts] 원문 가져오기 실패: ${cand.url}`);
       continue;
+    }
+    // 주제 원문·사용자가 직접 준 수동 seed는 검사하지 않는다. 그 밖의 후보가 대상 이름을 한 번도 말하지 않으면:
+    //  - 보충 후보(rest): 다른 대상의 사례라 사실 카드·원문으로 쓰지 않고 제외한다.
+    //  - 관련 후보(related, 자동 모드는 제목 유사도 선별이라 이름 겹침이 약해 오탐 위험): 제외하지 않고 배경 출처로 표시만 한다(카드 프롬프트에 표시).
+    let background = false;
+    if (cand !== selection.topic && cand.sourceId !== 'manual:seed' && !mentionsSubject(`${article.title}\n${article.text}`, terms)) {
+      const entry = { url: article.url || cand.url, title: article.title || cand.title };
+      if (primary.includes(cand)) {
+        deps.log?.(`[facts] 주제 대상 이름이 없는 관련 출처(배경으로 표시): ${cand.url}`);
+        offTopic.push({ ...entry, kept: true });
+        background = true;
+      } else {
+        deps.log?.(`[facts] 주제 대상을 다루지 않는 출처 제외: ${cand.url}`);
+        offTopic.push(entry);
+        continue;
+      }
     }
     const cards = await extractFactsFromArticle(
       { ...article, title: article.title || cand.title, publishedAt: article.publishedAt ?? cand.publishedAt },
@@ -223,12 +396,16 @@ export async function buildResearchBundle(selection: TopicSelection, deps: Facts
       publishedAt: article.publishedAt ?? cand.publishedAt,
       sourceId: cand.sourceId,
       ...(article.commands?.length ? { commands: article.commands } : {}),
+      ...(background ? { background: true } : {}),
     });
     facts.push(...cards);
   }
 
   if (!topicOk && !opts.topicOptional) return { bundle: null, reason: '주제 원문에서 검증된 사실을 얻지 못함' };
   if (sources.length === 0) return { bundle: null, reason: '사용 가능한 원문이 없음' };
-  if (sources.length < minSources) return { bundle: null, reason: `사용 가능한 원문 ${sources.length}건 < ${minSources}건` };
-  return { bundle: { category: selection.category, topic: selection.topic, sources, facts } };
+  if (sources.length < minSources) {
+    const dropped = offTopic.filter((x) => !x.kept);
+    return { bundle: null, reason: `사용 가능한 원문 ${sources.length}건 < ${minSources}건${dropped.length > 0 ? ` (주제 대상을 다루지 않아 제외한 출처 ${dropped.length}건: ${dropped.map((x) => x.url).join(', ')})` : ''}` };
+  }
+  return { bundle: { category: selection.category, topic: selection.topic, sources, facts, ...(offTopic.length > 0 ? { offTopic } : {}), ...(subjectFilterOff ? { subjectFilter: 'subject-filter-off' as const } : {}) } };
 }

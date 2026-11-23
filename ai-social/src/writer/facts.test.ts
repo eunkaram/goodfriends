@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { buildResearchBundle, chunkText, extractFactsFromArticle, normalizeWs, parseFactResponse, validateCards, type FactLlm } from './facts.js';
+import { buildResearchBundle, chunkText, extractFactsFromArticle, mentionsSubject, normalizeWs, parseFactResponse, subjectTerms, validateCards, type FactLlm } from './facts.js';
 import type { ArticleContent, Candidate } from './types.js';
 import type { TopicSelection } from './topic.js';
 import { config } from '../config.js';
@@ -114,7 +114,8 @@ describe('buildResearchBundle', () => {
       llm: okLlm(),
       fetchArticle: async (u) => {
         fetched.push(u);
-        return article(u);
+        // 보충 후보는 주제 대상 이름("Cand")을 말하는 관련 출처로 둔다(관련성 검사 통과용 픽스처)
+        return article(u, `Cand notes. ${TEXT}`);
       },
     });
     expect(r.bundle?.sources).toHaveLength(3);
@@ -209,5 +210,130 @@ describe('사실 카드 추출량 (ai-social-blog-quality)', () => {
     expect(strict.bundle).toBeNull();
     const loose = await buildResearchBundle(selection, { llm, fetchArticle: fetchArticleFn }, { minSources: 1, topicOptional: true });
     expect(loose.bundle?.sources.map((s) => s.url)).toEqual(['https://a.test/2']);
+  });
+});
+
+describe('주제 관련성 검사 (ai-social-topic-title-echo)', () => {
+  const REASON_README = 'Reason Network is an open source messaging layer. Messages land straight in the open session.';
+  const PI_DASH = 'Pi Dash coordinated 26 Muse Code agents across 5 developer machines to rewrite the backend in Rust.';
+  const fact = (quote: string) => reply([{ claim: '사실', quote }]);
+
+  it('subjectTerms: 수동 주제 설명의 영문 이름과 GitHub owner/repo 별칭을 뽑고 일반어는 뺀다', () => {
+    const terms = subjectTerms({ title: 'Reason Network README 구조와 한계', url: 'https://github.com/reason-machines/reason-network' });
+    const flat = terms.map((t) => t.join(' ').toLowerCase());
+    expect(flat).toContain('reason network');
+    expect(flat).toContain('reason machines');
+    expect(flat.some((t) => t.includes('readme'))).toBe(false);
+    expect(subjectTerms({ title: '에이전트 통신 도구 조사' })).toEqual([]);
+  });
+  it('mentionsSubject: 하이픈·공백 표기 차이는 허용하고 다른 대상 글은 거절, 이름 없으면 판정 안 함', () => {
+    const terms = [['Reason', 'Network']];
+    expect(mentionsSubject('install reason-network now', terms)).toBe(true);
+    expect(mentionsSubject('The Reason  Network daemon', terms)).toBe(true);
+    expect(mentionsSubject(PI_DASH, terms)).toBe(false);
+    expect(mentionsSubject(PI_DASH, [])).toBe(true);
+  });
+  it('subjectTerms: 출처 제목 전체·버전 숫자를 필수 이름으로 쓰지 않는다(QA 예시)', () => {
+    const t1 = subjectTerms({ title: 'Reason Machines Opens a Secret Backchannel So Coding Agents Talk Directly' });
+    expect(t1).toEqual([['Reason', 'Machines', 'Opens']]);
+    expect(mentionsSubject('The backchannel from Reason Machines keeps agent sessions in sync.', t1)).toBe(true);
+    const t2 = subjectTerms({ title: 'Ollama 0.12 릴리스' });
+    expect(t2).toEqual([['Ollama', '0.12']]);
+    expect(mentionsSubject('Ollama runs locally on macOS.', t2)).toBe(true);
+    const t3 = subjectTerms({ title: 'OpenAI releases GPT-5.1 with better reasoning' });
+    expect(t3).toEqual([['OpenAI'], ['GPT', '5.1']]);
+    expect(mentionsSubject('GPT-5.1 is now available in the API.', t3)).toBe(true);
+    expect(subjectTerms({ title: 'Reason Network (구조와 한계)' })).toEqual([['Reason', 'Network']]);
+  });
+  it('주제 이름 추출·언급 판정: 일반어 뒤 이름, 3낱말 이름, 버전, 수동 topic', () => {
+    const ol = subjectTerms({ title: '로컬 LLM Ollama로 시작하기' });
+    expect(ol).toEqual([['Ollama']]);
+    expect(mentionsSubject('Ollama runs locally.', ol)).toBe(true);
+    const cc = subjectTerms({ title: 'Claude Code CLI 설치' });
+    expect(cc).toEqual([['Claude', 'Code', 'CLI']]);
+    expect(mentionsSubject('Anthropic released Claude Code updates', cc)).toBe(true);
+    expect(mentionsSubject('Anthropic released Claude updates', cc)).toBe(false);
+    const g = subjectTerms({ title: 'GPT-5.1 릴리스' });
+    expect(mentionsSubject('GPT-4o pricing drops to 1 dollar.', g)).toBe(false);
+    expect(mentionsSubject('GPT-5.1 is now available', g)).toBe(true);
+    expect(mentionsSubject('GPT is popular', g)).toBe(true); // 버전 없는 이름 단독 언급
+    const man = subjectTerms({ title: 'Ollama v0.12.3 로컬 LLM 설정 가이드 (초보용)' }, { manual: true });
+    expect(man).toEqual([['Ollama', 'v0.12.3']]);
+    expect(mentionsSubject('Ollama 0.12.3 notes', man)).toBe(true);
+    expect(mentionsSubject('Ollama 0.9 notes', man)).toBe(false);
+  });
+  it('mentionsSubject: 일반어 이름은 두 낱말이 인접한 구일 때만 언급(흩어진 낱말은 아님)', () => {
+    const terms = [['Reason', 'Network']];
+    expect(mentionsSubject('For this reason, the network layer matters.', terms)).toBe(false);
+    expect(mentionsSubject('For this reason. Network effects matter.', terms)).toBe(false);
+    expect(mentionsSubject('Reason-Network and REASON NETWORK both work', terms)).toBe(true);
+  });
+  it('자동 모드 related가 대상 이름을 말하지 않아도 제외하지 않고 배경 출처로 표시한다(제목 유사도 선별이라 오탐 위험)', async () => {
+    const topic: Candidate = { title: 'Reason Machines Opens a Secret Backchannel', url: 'https://a.test/1', sourceId: 'rss:a', publishedAt: null };
+    const rel: Candidate = { title: 'Backchannel for agents', url: 'https://b.test/2', sourceId: 'rss:b', publishedAt: null };
+    const rel2: Candidate = { title: 'Reason Machines news', url: 'https://c.test/3', sourceId: 'rss:c', publishedAt: null };
+    const llm: FactLlm = { chat: vi.fn().mockResolvedValue(fact(REASON_README.split('. ')[0] + '.')) };
+    const texts: Record<string, string> = { 'https://a.test/1': REASON_README, 'https://b.test/2': REASON_README, 'https://c.test/3': `Reason Machines ${REASON_README}` };
+    const res = await buildResearchBundle({ category: 'agents', topic, related: [rel, rel2], rest: [] }, { llm, fetchArticle: async (u) => ({ ...article(u, texts[u]), title: 'x' }) }, { minSources: 3 });
+    expect(res.bundle?.sources.map((x) => [x.url, !!x.background])).toEqual([['https://a.test/1', false], ['https://b.test/2', true], ['https://c.test/3', false]]);
+    expect(res.bundle?.offTopic).toEqual([{ url: 'https://b.test/2', title: 'x', kept: true }]);
+  });
+  it('보충 출처가 주제 대상을 다루지 않으면(Pi Dash) 사실 카드·원문에서 제외되고 LLM 추출도 하지 않는다', async () => {
+    const topic: Candidate = { title: 'Reason Network 구조와 한계', url: 'https://github.com/reason-machines/reason-network', sourceId: 'manual:seed', publishedAt: null };
+    const related: Candidate = { title: 'Reason Machines backchannel', url: 'https://alpha.test/reason', sourceId: 'manual:seed', publishedAt: null };
+    const rest = [{ title: 'Pi Dash experiment', url: 'https://airepublic.test/pi-dash', sourceId: 'rss:x', publishedAt: null }];
+    const failing: Candidate = { title: 'magica', url: 'https://magica.test/x', sourceId: 'manual:seed', publishedAt: null }; // 요청 URL 하나가 실패 → 보충 후보를 끌어온다
+    const selection: TopicSelection = { category: 'agents', topic, related: [related, failing], rest };
+    const texts: Record<string, string> = { [topic.url]: REASON_README, [related.url]: `${REASON_README} More.`, [rest[0].url]: PI_DASH };
+    const llm: FactLlm = { chat: vi.fn().mockImplementation(async (m: any) => fact(m[1].content.includes('Pi Dash') ? PI_DASH : REASON_README.split('. ')[0] + '.')) };
+    const res = await buildResearchBundle(selection, { llm, fetchArticle: async (u) => (u === failing.url ? null : { ...article(u, texts[u]), title: u === rest[0].url ? 'Pi Dash experiment' : 'Reason Network' }) }, { minSources: 2, topicOptional: true });
+    expect(res.bundle?.sources.map((s) => s.url)).toEqual([topic.url, related.url]);
+    expect(res.bundle?.facts.some((f) => f.quote.includes('Pi Dash'))).toBe(false);
+    expect(res.bundle?.offTopic?.map((x) => x.url)).toEqual([rest[0].url]);
+    expect((llm.chat as any).mock.calls.every((c: any) => !c[0][1].content.includes('Pi Dash experiment'))).toBe(true);
+  });
+  it('manual 모드: 소문자 topic 이름이 그대로 이름이 된다(GitHub 별칭 없이 뉴스 seed만 있어도 Pi Dash 제외)', async () => {
+    const T = 'reason network (an open-source peer-to-peer network and message bus from Reason Machines)';
+    expect(subjectTerms({ title: T }, { manual: true }).map((t) => t.join(' '))).toContain('reason network');
+    expect(subjectTerms({ title: T, url: 'https://alphasignal.ai/news/x' }, { manual: true }).map((t) => t.join(' '))).toContain('reason network');
+    expect(mentionsSubject('REASON-NETWORK is a bus.', subjectTerms({ title: T }, { manual: true }))).toBe(true);
+    const topic: Candidate = { title: T, url: 'https://alphasignal.ai/news/reason', sourceId: 'manual:seed', publishedAt: null };
+    const failing: Candidate = { title: T, url: 'https://magica.test/x', sourceId: 'manual:seed', publishedAt: null };
+    const rest = [{ title: 'Pi Dash experiment', url: 'https://airepublic.test/pi-dash', sourceId: 'rss:x', publishedAt: null }];
+    const selection: TopicSelection = { category: 'agents', topic, related: [failing], rest };
+    const texts: Record<string, string> = { [topic.url]: REASON_README, [rest[0].url]: PI_DASH };
+    const llm: FactLlm = { chat: vi.fn().mockImplementation(async (m: any) => fact(m[1].content.includes('Pi Dash') ? PI_DASH : REASON_README.split('. ')[0] + '.')) };
+    const logs: string[] = [];
+    const res = await buildResearchBundle(selection, { llm, log: (m) => logs.push(m), fetchArticle: async (u) => (u === failing.url ? null : { ...article(u, texts[u]), title: u === rest[0].url ? 'Pi Dash experiment' : 'Reason Network' }) }, { minSources: 1 });
+    expect(res.bundle?.sources.map((s) => s.url)).toEqual([topic.url]);
+    expect(res.bundle?.offTopic?.map((x) => x.url)).toEqual([rest[0].url]);
+    expect(res.bundle?.subjectFilter).toBeUndefined();
+    expect(logs.some((l) => l.includes('subject-filter-off'))).toBe(false);
+  });
+
+  it('manual 이름이 소문자 한 낱말 일반어("network")뿐이면 필터를 끄고 subject-filter-off로 표시한다', async () => {
+    expect(subjectTerms({ title: 'network' }, { manual: true })).toEqual([]);
+    expect(subjectTerms({ title: 'Network' }, { manual: true })).toEqual([['Network']]);
+    expect(subjectTerms({ title: 'ollama' }, { manual: true })).toEqual([['ollama']]);
+    const topic: Candidate = { title: 'network (something)', url: 'https://a.test/1', sourceId: 'manual:seed', publishedAt: null };
+    const logs: string[] = [];
+    const res = await buildResearchBundle({ category: 'agents', topic, related: [], rest: [] }, { llm: { chat: vi.fn().mockResolvedValue(reply([GOOD])) }, log: (m) => logs.push(m), fetchArticle: async (u) => article(u) }, { minSources: 1 });
+    expect(res.bundle?.subjectFilter).toBe('subject-filter-off');
+    expect(logs.some((l) => l.includes('subject-filter-off'))).toBe(true);
+  });
+
+  it('lenient 별칭: repo 이름이 흔한 일반어 1낱말(network·app·tool)이면 별칭으로 쓰지 않는다', () => {
+    for (const repo of ['network', 'app', 'tool', 'Network']) expect(subjectTerms({ title: '한글 주제', url: `https://github.com/x/${repo}` })).toEqual([]);
+    expect(subjectTerms({ title: '한글 주제', url: 'https://github.com/x/reason-network' }).map((t) => t.join(' '))).toContain('reason network');
+    expect(subjectTerms({ title: '한글 주제', url: 'https://github.com/x/ollama' })).toEqual([['ollama']]);
+  });
+
+  it('관련 출처가 1곳만 남아 minSources 미만이면 폐기 사유에 제외한 출처를 적는다', async () => {
+    const topic: Candidate = { title: 'Reason Network', url: 'https://a.test/1', sourceId: 'manual:seed', publishedAt: null };
+    const selection: TopicSelection = { category: 'agents', topic, related: [], rest: [{ title: 'Pi Dash', url: 'https://b.test/2', sourceId: 'rss:x', publishedAt: null }] };
+    const llm: FactLlm = { chat: vi.fn().mockResolvedValue(fact(REASON_README.split('. ')[0] + '.')) };
+    const res = await buildResearchBundle(selection, { llm, fetchArticle: async (u) => ({ ...article(u, u.endsWith('/1') ? REASON_README : PI_DASH), title: u.endsWith('/1') ? 'Reason Network' : 'Pi Dash' }) }, { minSources: 2 });
+    expect(res.bundle).toBeNull();
+    expect(res.reason).toContain('주제 대상을 다루지 않아 제외한 출처 1건');
   });
 });

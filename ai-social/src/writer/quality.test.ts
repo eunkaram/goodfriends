@@ -4,7 +4,7 @@ import {
   coreText, countEmoji, countLaughter, findAiTells, findStyleViolations, isReportTitle, isSectionSummarySentence, isSemanticDuplicate,
   mergeSemanticDuplicates, numberTokens, sentenceAiTells, startsDangling, unitKey,
   distinctDomains, ensureTerminalPunct, findRepoPath, headingViolations, isNearDuplicate, polishDraft, sentenceSimilarity,
-  sourceDomain, tidyText, titleViolations,
+  sourceDomain, tidyText, titleViolations, isSentenceTitle, isMetaTitle, sourceNameInTitle, isPredicateOnlyHeadingEcho, stripHeadingEchoes,
 } from './quality.js';
 import { parseSectionText, renderBody, buildCardRefs, type Draft } from './write-types.js';
 import { makeBundle } from './write-fixtures.js';
@@ -364,5 +364,64 @@ describe('경험·전문 표현 검사 (QA #4)', () => {
   });
   it('문서를 읽고 정리·확인한 문장은 허용한다', () => {
     for (const t of ['문서를 정리해 보니 흐름이 보인다.', '로그를 확인해 보니 재시도가 없다.', 'README를 읽어 보니 설치는 한 줄이다.', '릴리스 노트를 훑어보니 변경이 많다.', '원문을 다시 읽어 보면 조건이 다르다.', '직접 돌려보진 않았습니다.']) expect(hasExperienceClaim(t), t).toBe(false);
+  });
+});
+
+describe('제목 검사 강화·소제목 서술어 에코 (ai-social-topic-title-echo)', () => {
+  const REAL = 'Reason Network README와 관련 웹 문서를 참고하여 에이전트 간 통신의 구조와 한계를 정리합니다.';
+  it('실측 제목(문장형·메타·출처 이름)은 거절', () => {
+    const v = titleViolations(REAL).join('\n');
+    expect(v).toContain('문장형');
+    expect(v).toContain('메타');
+    expect(v).toContain('출처 이름');
+  });
+  it('문장형·메타·출처 이름 제목 각각', () => {
+    expect(isSentenceTitle('Reason Network 설치 흐름을 봤습니다')).toBe(true);
+    expect(isSentenceTitle('에이전트끼리 대화시키는 구조.')).toBe(true);
+    expect(isSentenceTitle('이 도구는 릴레이를 씁니다.')).toBe(true);
+    expect(isMetaTitle('Reason Network README를 참고하여 에이전트 통신 구조를 정리합니다.')).toBe(true);
+    expect(isMetaTitle('Reason Network 구조를 정리해 본다')).toBe(true);
+    expect(isMetaTitle('Reason Network에 대해 알아보자')).toBe(true);
+    expect(isMetaTitle('에이전트 통신 구조를 살펴봅니다')).toBe(true);
+    expect(sourceNameInTitle('Reason Network README로 읽는 구조')).toContain('README');
+    expect(sourceNameInTitle('README를 읽고 정리한 Reason Network')).toContain('README');
+    expect(sourceNameInTitle('Reason Network README 정리')).toContain('README');
+    expect(sourceNameInTitle('관련 웹 문서 정리')).not.toBeNull();
+    expect(sourceNameInTitle('Reason Network 문서에서 구조를 읽다')).not.toBeNull();
+  });
+  it('명사구로 끝나는 제목·출처를 내세우지 않는 README 언급은 메타·출처 이름이 아니다(오탐 방지)', () => {
+    for (const t of ['메시지를 정리한 규칙', '오프라인 수신함을 정리한 릴레이 설계', 'Reason Network를 정리한 노트', '웹 문서 없이 만드는 사내 위키', '관련 자료 없이 시작하기', '문서에서 읽은 그대로 vs 실제 동작', 'README 없이 시작하는 에이전트 통신', 'Reason Network를 참고한 설계 노트', '에이전트 통신을 살펴본 한계와 대안']) {
+      expect(isMetaTitle(t)).toBe(false);
+      expect(sourceNameInTitle(t)).toBeNull();
+      expect(titleViolations(t)).toEqual([]);
+    }
+  });
+  it('출처 이름 패턴은 낱말 경계·형태를 제한한다(QA 회차 3 #2)', () => {
+    for (const t of ['문서를 읽고 쓰는 협업 도구', 'README 본문에서 시작하는 에이전트 통신', 'README 읽기 좋은 저장소 구조', '자료를 참고해 만든 체크리스트']) {
+      expect(sourceNameInTitle(t)).toBeNull();
+      expect(titleViolations(t)).toEqual([]);
+    }
+    for (const t of ['Reason Network README와 관련 웹 문서를 참고하여 에이전트 간 통신의 구조와 한계를 정리합니다.', 'README를 읽고 정리한 에이전트 통신', '공식 문서를 참고하여 살펴본 에이전트 통신']) {
+      expect(sourceNameInTitle(t)).not.toBeNull();
+      expect(titleViolations(t).join(' ')).toContain('출처 이름');
+    }
+  });
+  it('정상 제목은 통과', () => {
+    for (const t of ['Reason Network로 에이전트끼리 대화시키기, 구조와 걸리는 점', '에이전트끼리 메시지를 주고받는다면, 릴레이는 누가 보나?', 'Ollama 0.12 새 기능']) {
+      expect(titleViolations(t)).toEqual([]);
+    }
+  });
+  it('소제목 + 서술어만 붙은 첫 문장은 에코, 내용이 붙은 문장은 유지', () => {
+    const h = '구조상 확인해야 할 한계와 주의점';
+    expect(isPredicateOnlyHeadingEcho('구조상 확인해야 할 한계와 주의점이 있습니다.', h)).toBe(true);
+    expect(isPredicateOnlyHeadingEcho('구조상 확인해야 할 한계와 주의점을 살펴봅니다.', h)).toBe(true);
+    expect(isPredicateOnlyHeadingEcho('구조상 확인해야 할 한계와 주의점입니다', h)).toBe(true);
+    expect(isPredicateOnlyHeadingEcho('구조상 확인해야 할 한계와 주의점에 대해 알아봅니다.', h)).toBe(true);
+    expect(isPredicateOnlyHeadingEcho('구조상 확인해야 할 한계와 주의점은 릴레이 의존입니다.', h)).toBe(false);
+    expect(isPredicateOnlyHeadingEcho('구조상 한계는 릴레이 의존입니다.', h)).toBe(false);
+    expect(isPredicateOnlyHeadingEcho('구조상 확인해야 할 한계와 주의점이 있습니다. 먼저 릴레이입니다.', h)).toBe(false);
+    const paras = [[{ text: '구조상 확인해야 할 한계와 주의점이 있습니다.', cardIds: [] }, { text: '원격 수신이 에이전트로의 핸드오프를 보장하지 않습니다.', cardIds: ['F1'] }]];
+    expect(stripHeadingEchoes(paras as any, h)).toEqual(['구조상 확인해야 할 한계와 주의점이 있습니다.']);
+    expect(paras[0]).toHaveLength(1);
   });
 });

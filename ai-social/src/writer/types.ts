@@ -49,6 +49,8 @@ export interface ResearchSource {
   publishedAt: string | null;
   sourceId: string;
   commands?: string[];
+  /** 관련 후보인데 본문에 주제 대상 이름이 없어 "배경"으로만 표시한 출처(제외하지 않음). 카드 프롬프트에 표시된다. */
+  background?: boolean;
 }
 
 export interface ResearchBundle {
@@ -57,4 +59,8 @@ export interface ResearchBundle {
   topic: Candidate;
   sources: ResearchSource[];
   facts: FactCard[];
+  /** 주제 대상 이름·별칭을 못 뽑아 출처 관련성 필터가 꺼졌음을 표시 */
+  subjectFilter?: 'subject-filter-off';
+  /** 주제 대상을 직접 다루지 않아 제외한 출처(감사용) */
+  offTopic?: { url: string; title: string; /** true면 제외하지 않고 배경 출처로 남김(related) */ kept?: boolean }[];
 }

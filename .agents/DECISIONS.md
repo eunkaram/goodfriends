@@ -40,3 +40,9 @@
 - 2026-11-22 ai-social-intro-install-dedup: Bryan "1번 한번더 고쳐. 왜 이 글을 쓰나 이런건 왜 들어가는거야?" — 원인: intro 역할 설명이 소제목으로 복사됨. 설치 절 반복과 함께 수정. START=2f77262
 - 2026-11-22 ai-social-intro-install-dedup: 1회차 FAIL(swap 뒤 편집 프롬프트 힌트 0, 내용어만 다른 쌍 delete 시 재평가 없이 사실 손실 가능 등) → 2회차.
 - 2026-11-22 ai-social-intro-install-dedup: 2회차 PASS(낮음 5: polishDraft 근접 중복 제거가 반대 사실 문장 삭제 가능(기존), 내용어 부분 문자열 비대칭, 일부 메타 소제목 미검출, 예산 추정 상한 아님, 힌트 머리말 문구가 '지시 따르지 않음'). 힌트 무시돼도 쌍 판정 단계가 처리하므로 수용, 실측으로 확인.
+- 2026-11-22 ai-social-topic-title-echo: Bryan "1, 2, 3 이어서 고쳐" 승인. START=01655bc
+- 2026-11-22 ai-social-topic-title-echo: 1회차 FAIL(무관 note 정규식이 일반 표현까지 잡아 관련 문장 즉시 삭제 경로, 이름 구 전체 토큰 요구로 관련 출처 제외 등) → 2회차.
+- 2026-11-22 ai-social-topic-title-echo: 2회차 FAIL(무관 전파가 마커 없는 문장에 섹션 fallback 카드를 써서 정상 의견 문장 삭제) → 3회차(마지막).
+- 2026-11-22 ai-social-topic-title-echo: 3회차 FAIL(보통 1: manual 모드 소문자 이름 추출이 비어 리서치 필터가 조용히 꺼짐 — 실측 요청은 GitHub repo 별칭 덕에만 동작). /orchestrate 4장에 따라 Bryan에게 넘김, 작업 트리 변경 유지.
+- 2026-11-22 ai-social-topic-title-echo: Bryan "1번으로 4회차 진행해" — 3회 한도 넘어 4회차 승인.
+- 2026-11-22 ai-social-topic-title-echo: 4회차 PASS(낮음 5: 한글 전용 수동 주제·괄호 없는 서술형 주제·대문자 단독 일반명사에서 필터 약화/꺼짐(한글 전용은 subject-filter-off 표시), TDZ 선언 순서, 회차 3 #3·#4 유지). 수용.

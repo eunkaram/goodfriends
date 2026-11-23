@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  extractTokens, machineCheck, claimTokenCheck, parseReviewerResponse, verifyDraft, checkClaimSupport,
+  extractTokens, machineCheck, claimTokenCheck, parseReviewerResponse, verifyDraft, checkClaimSupport, offTopicRefs,
 } from './verify.js';
 import { buildCardRefs, type Draft } from './write-types.js';
 import { buildReviewerPrompts, finalGate, MIN_FACT_PASS_RATIO } from './verify.js';
@@ -479,3 +479,105 @@ describe('verifyDraft — 블로그 품질 개선(ai-social-blog-quality)', () =
   });
 });
 
+
+describe('주제 무관 지적 문장 처리 (ai-social-topic-title-echo)', () => {
+  const good = { text: '릴리스 노트 보니까 v0.12.3이 11월 4일에 나왔다.', cardIds: ['F1'] };
+  const other = { text: '한 논문은 새 방법으로 MMLU에서 12% 향상을 보고했다.', cardIds: ['F3'] };
+
+  it('offTopicRefs: offTopic 필드가 붙은 판정의 offTopicRefs(없으면 문장 자신의 근거)만 모으고, note 문구는 보지 않는다', () => {
+    const rv = (verdict: string, note: string, extra: object = {}) => ({ sentence: 's', verdict, cardIds: [], note, ...extra }) as any;
+    const r = offTopicRefs([
+      rv('overstated', 'F25·F26(S3, Pi Dash)은 Reason Network와 무관', { offTopic: true, offTopicRefs: ['F25', 'F26', 'S3'] }),
+      rv('overstated', 'F9는 주제 무관(필드 없음)'),
+      rv('overstated', '조건이 없다 F2'),
+      rv('overstated', 'x', { offTopic: true, cardIds: ['F4'] }), // 문장 자신(F4)
+      undefined,
+    ], [
+      { kind: 'title', cardIds: ['F1', 'F2'] }, { kind: 'sentence', cardIds: ['F7'] }, { kind: 'sentence', cardIds: ['F8'] }, { kind: 'sentence', cardIds: ['F5'], srcIds: ['S2'] }, undefined as any,
+    ]);
+    expect([...r.cardIds].sort()).toEqual(['F25', 'F26', 'F4', 'F5']);
+    expect([...r.sourceNos].sort()).toEqual([2, 3]);
+  });
+
+  it('회귀(QA): "F3 카드와 관련 없는 수치를 덧붙임" 같은 일반 지적 note는 무관 근거를 만들지 않는다', () => {
+    const rv = (note: string) => ({ sentence: 's', verdict: 'overstated', cardIds: [], note }) as any;
+    for (const note of ['F3 카드와 관련 없는 수치를 덧붙임', 'F7과 무관한 일반화', 'S2와 무관한 결합', 'F25·F26(S3)은 주제 무관']) {
+      const r = offTopicRefs([rv(note)], [{ kind: 'sentence', cardIds: ['F1'] }]);
+      expect(r.cardIds.size).toBe(0);
+      expect(r.sourceNos.size).toBe(0);
+    }
+  });
+
+  it('parseReviewerResponse: offTopic·offTopicRefs를 읽고(boolean true만), refs는 F#/S#로 정규화', () => {
+    const out = parseReviewerResponse(JSON.stringify({ reviews: [
+      { i: 1, verdict: 'overstated', offTopic: true, offTopicRefs: ['f3', 'S 2', 'zzz', 7], note: 'n' },
+      { i: 2, verdict: 'supported', offTopic: 'true', note: 'n' },
+    ] }), ['a', 'b']);
+    expect(out![0]).toMatchObject({ offTopic: true, offTopicRefs: ['F3', 'S2'] });
+    expect(out![1]!.offTopic).toBeUndefined();
+  });
+
+  it('제목에서만 "주제 무관"으로 지적돼도 그 카드를 근거로 한 문장은 supported 판정이어도 삭제된다', async () => {
+    const d = draftOf([good, other]);
+    let fixCalls = 0;
+    const llm = mockLlm((m) => {
+      if (sys(m).includes('사실 확인 검수자')) return JSON.stringify({ results: [1, 2, 3].map((n) => ({ id: `F${n}`, supported: true })) });
+      if (sys(m).includes('팩트체크 리뷰어')) {
+        const lines = [...usr(m).matchAll(/^(\d+)\. \(([^)]*)\) \[근거: [^\]]*\] (.*)$/gm)];
+        return JSON.stringify({
+          reviews: lines.map((l) => ({
+            i: Number(l[1]), sentence: l[3], cardIds: [], factual: true, noNewClaim: true,
+            ...(l[2] === '제목' ? { verdict: 'overstated', offTopic: true, offTopicRefs: ['F3'], note: 'F3은 다른 대상의 사례' } : { verdict: 'supported', note: 'n' }),
+          })),
+        });
+      }
+      if (sys(m).includes('중복 검수자')) return JSON.stringify({ groups: [] });
+      if (sys(m).includes('고치는 중')) { if (usr(m).includes(`[고칠 문장]: ${other.text}`)) fixCalls++; }
+      if (sys(m).includes('고치는 중')) return usr(m).includes('[고칠 문장]: Ollama 새 버전') ? JSON.stringify({ action: 'rewrite', text: 'Ollama v0.12.3 릴리스 소식 [F1]' }) : JSON.stringify({ action: 'delete' });
+      if (sys(m).includes('이어 쓰는 중')) return JSON.stringify({ action: 'rewrite', text: usr(m).split('[이을 문단]\n')[1]?.split('\n\n[사실 카드]')[0] ?? '' });
+      return undefined;
+    });
+    const r = await verifyDraft(makeBundle(), d, persona, { llm });
+    const texts = r.draft.sections.flatMap((s) => s.paragraphs.flat().map((x) => x.text));
+    expect(texts).not.toContain(other.text);
+    expect(texts).toContain(good.text);
+    expect(r.review.fixes.some((f) => f.before === other.text && f.after === null && f.reasons.join().includes('주제 무관'))).toBe(true);
+    expect(fixCalls).toBeGreaterThanOrEqual(1); // 즉시 삭제가 아니라 고쳐 쓰기 라운드를 먼저 거친다
+  });
+
+  const reviewerFor = (extra: (text: string, kind: string) => Record<string, unknown>) =>
+    mockLlm((m) => {
+      if (sys(m).includes('사실 확인 검수자')) return JSON.stringify({ results: [1, 2, 3].map((n) => ({ id: `F${n}`, supported: true })) });
+      if (sys(m).includes('팩트체크 리뷰어')) {
+        const lines = [...usr(m).matchAll(/^(\d+)\. \(([^)]*)\) \[근거: [^\]]*\] (.*)$/gm)];
+        return JSON.stringify({ reviews: lines.map((l) => ({ i: Number(l[1]), sentence: l[3], cardIds: [], ...(/논문|릴리스/.test(l[3]) ? { factual: true } : { factual: false, noNewClaim: true }), verdict: 'supported', note: 'n', ...extra(l[3], l[2]) })) });
+      }
+      if (sys(m).includes('중복 검수자')) return JSON.stringify({ groups: [] });
+      if (sys(m).includes('고치는 중')) return JSON.stringify({ action: 'rewrite', text: '직접 확인해 보는 편이 좋습니다.' });
+      if (sys(m).includes('이어 쓰는 중')) return JSON.stringify({ action: 'rewrite', text: '' });
+      return undefined;
+    });
+
+  it('제목에서만 F3이 무관 지적돼도, F3이 factIds인 섹션의 마커 없는 정상 의견 문장은 유지된다(섹션 fallback 카드 미사용)', async () => {
+    const VOICE = '최종 판단은 직접 확인해서 내려야 합니다.';
+    const CITED = '한 논문은 새 방법으로 MMLU에서 12% 향상을 보고했다.';
+    const d = { title: 'Ollama 새 버전', sections: [{ factIds: ['F1', 'F2', 'F3'], paragraphs: [[{ text: good.text, cardIds: ['F1'] }, { text: CITED, cardIds: ['F3'] }, { text: VOICE, cardIds: [] }]] }] } as any;
+    const llm = reviewerFor((t, kind) => (kind === '제목' ? { offTopic: true, offTopicRefs: ['F3'], note: 'F3은 다른 대상' } : {}));
+    const r = await verifyDraft(makeBundle(), d, persona, { llm });
+    // 무관 카드(F3, 유일한 b.example)가 빠지면 2도메인 게이트로 폐기될 수 있다 — 여기서 볼 것은 마커 없는 문장이 가지치기로 사라지지 않는 것
+    expect(JSON.stringify(r.reasons)).not.toContain('본문이 비었다');
+    const texts = r.draft.sections.flatMap((x) => x.paragraphs.flat().map((y) => y.text));
+    expect(texts).toContain(VOICE);
+    expect(r.review.fixes.some((f) => f.before === VOICE)).toBe(false);
+  });
+
+  it('마커가 없어도 리뷰어가 그 문장을 offTopic으로 직접 지목하면 처리한다, overstated+offTopic은 factStats에서 제외', async () => {
+    const VOICE = '최종 판단은 직접 확인해서 내려야 합니다.';
+    const CITED = '한 논문은 새 방법으로 MMLU에서 12% 향상을 보고했다.';
+    const d = { title: 'Ollama 새 버전', sections: [{ factIds: ['F1', 'F2', 'F3'], paragraphs: [[{ text: CITED, cardIds: ['F3'] }, { text: VOICE, cardIds: [] }]] }] } as any;
+    const llm = reviewerFor((t) => (t === VOICE ? { verdict: 'overstated', offTopic: true, note: '다른 대상' } : {}));
+    const r = await verifyDraft(makeBundle(), d, persona, { llm });
+    expect(r.review.fixes.some((f) => f.before === VOICE && f.reasons.join().includes('주제 무관'))).toBe(true);
+    expect(r.review.factStats?.failed ?? 0).toBe(0);
+  });
+});
