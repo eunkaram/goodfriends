@@ -140,12 +140,12 @@ describe('composeDraft — 글 전체를 한 번에 (렌더링은 renderDraft)',
     expect(usr(llm.calls[0].messages)).toContain('[F3]');
     expect(usr(llm.calls[0].messages)).toContain('MMLU');
     expect(draft.sections).toHaveLength(2);
-    expect(draft.sections[0].heading).toBe('무엇이 바뀌었나');
+    expect(draft.sections[0].heading).toBeUndefined(); // 도입(intro) 섹션은 개요에 소제목이 있어도 붙이지 않는다
     expect(draft.sections[0].paragraphs[0][0].cardIds).toEqual(['F1']);
     const { body, usedUrls } = renderDraft(draft, bundle);
     expect(body).not.toMatch(/\[F\d+\]|===/);
     expect(body.split('\n\n참고\n')[0]).not.toMatch(/\*\*|^#|^[-*] /m);
-    expect(body).toContain('무엇이 바뀌었나\n\n');
+    expect(body).not.toContain('무엇이 바뀌었나');
     expect(usedUrls).toEqual(['https://a.example/post', 'https://b.example/paper']);
   });
   it('섹션 경계가 빠지면 피드백과 함께 다시 요청하고, 계속 실패하면 ComposeError(3회)', async () => {

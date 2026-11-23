@@ -53,6 +53,22 @@ export function isReportTitle(title: string): boolean {
   return REPORT_TITLE_RES.some((re) => re.test(t));
 }
 
+/**
+ * 내용 없는 틀 이름·역할 설명 소제목("왜 이 글을 쓰나", "들어가며", "도입", "서론", "마치며", "결론", "정리", "요약" 등).
+ * 프롬프트의 역할 설명(ROLE_GUIDE 등)을 모델이 소제목으로 옮긴 것을 거른다. 틀 이름 뒤에 내용이 붙은 소제목("결론: 팀이 쓰려면")은 허용하지 않는다(모두 틀 이름만 있는 경우만 거절).
+ */
+const META_HEADING_RES: RegExp[] = [
+  /^(?:왜\s*)?이\s*글을\s*(?:쓰(?:나|냐|는가|는지|게\s*됐나|게\s*되었나|는\s*(?:이유|계기|까닭|배경|목적)|게\s*된\s*(?:이유|계기|까닭|배경|목적))|썼나|썼는가|쓴\s*(?:이유|계기|까닭|배경|목적))$/, // 왜 이 글을 쓰나 / 이 글을 쓰게 된 계기 (소제목 전체가 틀 이름일 때만)
+  /^(?:이\s*)?글(?:을)?\s*(?:쓰는|쓴|쓰게\s*된)\s*(?:이유|계기|까닭|배경|목적)$/,
+  /^(?:들어가며|들어가는\s*말|들어가기|시작하며|시작하는\s*말|여는\s*말|머리말|서문|서론|도입부?|인트로(?:덕션)?|intro(?:duction)?|오프닝|프롤로그)$/i,
+  /^(?:마치며|마치는\s*말|맺으며|맺는\s*말|닫는\s*말|끝맺으며|결론|결어|맺음말|마무리|정리|요약|총정리|한\s*줄\s*요약|에필로그|conclusion|summary|outro|wrap[- ]?up)$/i,
+  /^(?:설치(?:·|와|\s*및\s*)?사용\s*흐름|장단점(?:·|과|\s*및\s*)?한계(?:(?:·|,)?\s*걸리는\s*점)?|정리\s*의견)$/, // 역할 설명(ROLE_GUIDE) 그대로
+];
+export function isMetaHeading(heading: string): boolean {
+  const t = heading.trim().replace(/[\s.:：!?？…]+$/g, '').replace(/^[#\-*\s]+/, '').trim();
+  return META_HEADING_RES.some((re) => re.test(t));
+}
+
 /** 소제목 위반 사유: 머리표·마크다운·번호 매김·너무 긴 줄(문서식 소제목 방지). */
 export function headingViolations(heading: string): string[] {
   const t = heading.trim();
@@ -61,6 +77,7 @@ export function headingViolations(heading: string): string[] {
   if (/^\d+[.)]\s|^제?\s?\d+\s?[장절부]/.test(t)) out.push('소제목 번호 매김 금지');
   if (/[.。]$/.test(t)) out.push('소제목 끝 마침표 금지');
   if (t.length > 50) out.push('소제목이 너무 길다(50자 이하)');
+  if (isMetaHeading(t)) out.push('역할·틀 이름 소제목 금지(내용을 말하는 소제목만)');
   return out;
 }
 
@@ -147,6 +164,33 @@ export function sentenceSimilarity(a: string, b: string): number {
   for (const v of bb.values()) total += v;
   for (const [g, v] of ba) inter += Math.min(v, bb.get(g) ?? 0);
   return total === 0 ? 0 : (2 * inter) / total;
+}
+
+/** 재진술 후보 기준(절 안 문장 쌍): 글자 2-gram 포함도(짧은 쪽 대비)·Dice·최소 길이. 근거는 handoff(ai-social-intro-install-dedup). */
+export const RESTATE_MIN_OVERLAP = 0.6;
+export const RESTATE_MIN_DICE = 0.45;
+export const RESTATE_MIN_CHARS = 14;
+
+/**
+ * 한국어 어형 변화(조사·어미·어순)에 둔감한 재진술 점수: 공백·구두점을 뺀 글자 2-gram 멀티셋으로
+ * overlap = 겹침/짧은 쪽(한 문장이 다른 문장에 거의 들어 있으면 높다), dice = 2*겹침/전체. 둘 다 높아야 후보다.
+ * 너무 짧은 문장(RESTATE_MIN_CHARS 미만)은 항상 후보가 아니다.
+ */
+export function restatementScore(a: string, b: string): { overlap: number; dice: number; shared: number; candidate: boolean } {
+  const na = normForSim(a);
+  const nb = normForSim(b);
+  if (na.length < RESTATE_MIN_CHARS || nb.length < RESTATE_MIN_CHARS) return { overlap: 0, dice: 0, shared: 0, candidate: false };
+  const ba = bigramCounts(na);
+  const bb = bigramCounts(nb);
+  let ta = 0;
+  let tb = 0;
+  let inter = 0;
+  for (const v of ba.values()) ta += v;
+  for (const v of bb.values()) tb += v;
+  for (const [g, v] of ba) inter += Math.min(v, bb.get(g) ?? 0);
+  const overlap = inter / Math.max(1, Math.min(ta, tb));
+  const dice = (2 * inter) / Math.max(1, ta + tb);
+  return { overlap, dice, shared: inter, candidate: overlap >= RESTATE_MIN_OVERLAP && dice >= RESTATE_MIN_DICE };
 }
 
 /** 두 카드 quote가 같은 원문 문장에서 나온 것으로 볼 유사도(바이그램 Dice). */

@@ -25,6 +25,7 @@
 | ai-social-voice-dedup | voice(의견·해석) 문장이 같은 글의 사실·다른 voice 문장을 되풀이하면 병합·삭제 — 섹션 안·섹션 간 (Bryan 승인 2026-11-22) | 완료(2회차) | qa | .agents/qa/ai-social-voice-dedup-2.md |
 | ai-social-dedup-diagnose | 실측(5iPJuK-2U3Y) 회귀: 소제목이 본문 첫 문장으로 반복("에이전트는 어떻게 대화하나."), voiceDedup 미발동·fact 재진술(원격 수락 2회·DO_NOT_TRACK 2회) 잔존 원인 진단·수정 (Bryan "1번 한번더" 범위 2026-11-22) | 완료(1회차) | qa | .agents/qa/ai-social-dedup-diagnose-1.md |
 | ai-social-section-edit | 실측(DRQp9BKiaUY) 한계 절 n0 주소 조회 3회 연속 재진술(핵심어 사전 필터가 한국어 어형 변화로 후보 0) → 검증 후 절 단위 편집 패스(반복 제거·흐름 연결, 새 사실 금지, 결과 재검증) · 한자·가나 섞임 검사 · README 핵심 항목(설치 명령·라이선스·텔레메트리 비익명) 포함 보장 (Bryan "추천대로" 2026-11-22) | 완료(3회차) | qa | .agents/qa/ai-social-section-edit-3.md |
+| ai-social-intro-install-dedup | 실측(DbTaetn6bjk) 설치 절 '브라우저가 열리고 로그인하면 네트워크 생성'이 명령 앞뒤 2회(편집 패스가 unchanged로 반환) · 도입 소제목이 역할 설명 '왜 이 글을 쓰나'를 그대로 옮김 (Bryan "1번 한번더 고쳐" 2026-11-22) | 완료(2회차) | qa | .agents/qa/ai-social-intro-install-dedup-2.md |
 
 ## 작업 상세
 
@@ -79,3 +80,7 @@
 ### ai-social-section-edit
 - 요구: (1) 검증(verifyDraft) 끝 단계에 절 단위 편집 패스: 2문장 이상 절마다 LLM 1회 — "같은 요지 반복 문장을 지우거나 합치고 흐름을 잇되 새 사실·수치·조건·인과를 만들지 마라, 문장 표식 [F#]/[S#] 유지". 결과는 기존 evaluate(원문 대조·noNewClaim·한정어)·mergeLosses(사실·한정어·조건 보존)로 재검증, 위반 있으면 그 절은 편집 전으로 되돌림(되돌림 사유 dedupTrace/sectionEdit에 기록). 기존 핵심어 사전 필터는 이 패스가 대체(남겨도 됨). 역할 보호(섹션 비움·tradeoff/opinion voice 0) 유지. (2) 한국어 본문에 한자(CJK 통합 한자)·가나가 섞이면 soft 위반으로 고쳐 쓰기(코드·URL·고유명사 원문 표기 제외). (3) 출처가 GitHub README일 때 설치 명령 줄·라이선스·사용량 리포트 비익명(“not anonymous”) 같은 핵심 항목이 개요에 배정되고 최종 본문에 남는지 확인, 빠지면 1회 보강(원문 근거). (4) 문법이 깨진 문장(주술 불일치 예: "설치는 … 로그인하면 브라우저가 열리고") 편집 패스 프롬프트에서 다듬기.
 - 완료: 회귀 테스트 — DRQp9BKiaUY 한계 절 픽스처(n0 의존 3연속 재진술, 어형 다름)에서 편집 후 1회만 남음, 편집이 새 조건("이때 n0 … 의존")·사실을 만들면 그 절 되돌림, 편집이 표식/인용 사실을 잃으면 되돌림, "열어转发하려면" 검출·고쳐 쓰기, 라이선스 빠지면 보강 호출. LLM 호출 증가량 handoff에 산정(maxLlmCalls 320 안). `npm test`·`npm run typecheck` 통과.
+
+### ai-social-intro-install-dedup
+- 요구: (1) 도입(intro) 절은 소제목 없이 쓴다(개요·작성 결과에 heading이 있어도 버림). 역할 설명·메타 소제목("왜 이 글을 쓰나", "들어가며", "도입", "서론", "글을 쓰는 이유", "마치며", "결론", "정리", "요약" 등 내용 없는 틀 이름)은 headingViolations로 거절해 소제목을 버린다. 프롬프트의 역할 설명이 소제목으로 복사되지 않게 "역할 이름을 소제목으로 쓰지 말라" 명시. (2) 편집 패스 전에 절 안의 재진술 후보 쌍을 기계로 찾는다 — 한국어 어형 변화에 강한 비교(조사·어미 제거 또는 글자 2-gram 유사도), 명령 줄·코드 줄을 사이에 둔 앞뒤 문장도 후보. 후보 쌍을 편집 프롬프트에 명시("다음 두 문장은 같은 내용일 수 있다: 하나로 합치거나 하나를 지워라"). 편집이 unchanged인데 후보 쌍 유사도가 높으면 기존 쌍 판정(delete/merge, mergeLosses·재평가 재사용)을 1회 시도. 기존 보존 검사(표식·사실·조건·역할 보호) 유지.
+- 완료: 회귀 테스트 — DbTaetn6bjk 설치 절 픽스처(명령 줄 앞뒤 "브라우저가 열리고 … 로그인하면 네트워크가 생성" 2회, 실측 문장 그대로)에서 1회만 남음(편집 unchanged 모킹 → 쌍 판정으로 처리 포함), 다른 사실(코딩 에이전트 설정·Google/GitHub/Apple)은 보존, intro heading "왜 이 글을 쓰나" 버려짐, 내용 있는 소제목("연결 방식과 메시지 전달 경로")은 유지. `npm test`·`npm run typecheck` 통과.

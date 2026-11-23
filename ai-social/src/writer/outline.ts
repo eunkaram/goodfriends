@@ -116,7 +116,8 @@ export function validateOutline(raw: unknown, validIds: Set<string>, opts: Outli
     const size: SectionSize | undefined = s.size === 'long' || s.size === 'short' ? s.size : undefined;
     const purpose = typeof s.purpose === 'string' ? s.purpose.trim() : '';
     let heading = typeof s.heading === 'string' && s.heading.trim() ? s.heading.trim() : undefined;
-    if (heading && headingViolations(heading).length > 0) heading = undefined; // 문서식 소제목은 버리고 본문 흐름으로 잇는다
+    if (heading && headingViolations(heading).length > 0) heading = undefined; // 문서식·틀 이름 소제목은 버리고 본문 흐름으로 잇는다
+    if (role === 'intro') heading = undefined; // 도입은 소제목 없이 시작한다(역할 설명이 소제목으로 복사되는 것 방지)
     all.push({ ...(heading ? { heading } : {}), ...(role ? { role } : {}), ...(size ? { size } : {}), purpose: purpose || heading || '', factIds: ids });
   }
   // 도입·장단점·의견 섹션은 글쓴이의 목소리가 중심이라 카드 1장으로도 둔다. 설명 섹션(개념·동작·설치)은 카드 2장 이상.
@@ -196,7 +197,7 @@ ${AI_TELL_BAN_TEXT}
 - 서로 다른 출처(웹사이트)의 카드를 2곳 이상 섹션에 배정하세요. 출처끼리 비교·보완되는 부분은 장단점·한계 섹션에 활용하세요.
 - 분량 상한은 없습니다. 카드가 풍부하면 섹션을 충분히(예: 5~7개) 두고, 단순하면 짧게(최소 3개: 도입·장단점·의견) 하세요. 억지로 늘리지 마세요.
 - title: 위 "제목" 스타일의 사람이 쓴 블로그 제목(낚시·과장 금지). "[Local LLM]" 같은 대괄호 머리표, "owner/repo" 같은 저장소 경로 표기, 마크다운 기호, "X: Y 분석"·"~ 개요" 같은 보고서형 제목, "설치해 보니/써 보니/돌려 보니"처럼 직접 해 봤다는 뜻의 제목은 쓰지 마세요(자료를 읽은 입장).
-- heading은 위 "소제목" 스타일을 따르는 짧은 평문 한 줄(번호 매김 "1." 금지, 마크다운 기호 금지, "모델 개요 및 라이선스" 같은 문서식 제목 금지). 꼭 필요 없는 섹션(짧은 도입·부수)은 생략해도 됩니다.
+- heading은 위 "소제목" 스타일을 따르는 짧은 평문 한 줄(번호 매김 "1." 금지, 마크다운 기호 금지, "모델 개요 및 라이선스" 같은 문서식 제목 금지). 꼭 필요 없는 섹션(짧은 도입·부수)은 생략해도 됩니다. 도입(intro) 섹션은 heading을 쓰지 않습니다(소제목 없음). 역할 이름·틀 이름(도입·왜 이 글을 쓰나·들어가며·서론·마치며·결론·정리·요약 등)을 소제목으로 쓰지 마세요: 소제목은 그 섹션의 구체적인 내용을 말하는 문구여야 합니다.
 - purpose에는 그 섹션에서 말할 것과 앞 섹션과의 연결 고리(질문이나 짧은 한마디 수준)를 적으세요.
 - lengthHint는 "short"(1~2문단), "medium", "long" 중 하나.
 - 반드시 JSON으로만 출력:
