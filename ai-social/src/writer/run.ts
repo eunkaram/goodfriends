@@ -18,6 +18,8 @@ import { fetchArticle } from './fetch-article.js';
 import { attachImages, type AttachedImage, type DownscaleFn, type ImageRejection, type ImageReport, type VisionFn } from './images.js';
 import { buildManualSelection, type ManualTopic } from './manual.js';
 import { fetchGithubReadme } from './readme.js';
+import { reviewTitle } from './verify.js';
+import { fixRepeatedTitleFrame } from './title-frame.js';
 import { writePost } from './index.js';
 import type { RobotsChecker } from './robots.js';
 import type { FetchImpl, HttpClient } from './sources/http.js';
@@ -33,6 +35,7 @@ export interface WriterSteps {
   buildResearchBundle: typeof buildResearchBundle;
   writePost: typeof writePost;
   attachImages: typeof attachImages;
+  reviewTitle: typeof reviewTitle;
 }
 
 export interface WriterRunDeps {
@@ -51,6 +54,8 @@ export interface WriterRunDeps {
   downscale?: DownscaleFn;
   /** 같은 계정의 최근 글(제목이 앞에 오는 발췌). 제목 중복 검사용. */
   recentTexts?: string[];
+  /** 같은 페르소나의 최근 제목 이력(자기 passed 초안 + 최근 게시 글). 제목 틀 반복 검사(soft)용 — allowRepeat와 무관하게 항상 넘긴다. 생략하면 recentTexts. */
+  titleHistory?: string[];
   limits?: Partial<{ deadlineMs: number; maxLlmCalls: number }>;
   /** LLM 호출 1회 타임아웃(ms). 기본 config.llm.longTimeoutMs(남은 데드라인으로 다시 줄어든다). */
   timeoutMs?: number;
@@ -91,7 +96,7 @@ export function assertRobots(robots: unknown): asserts robots is RobotsChecker {
 
 export async function runWriterPipeline(persona: AgentPersona, category: string, deps: WriterRunDeps): Promise<WriterRunResult> {
   assertRobots(deps.robots);
-  const steps: WriterSteps = { pickTopic, buildResearchBundle, writePost, attachImages, ...deps.steps };
+  const steps: WriterSteps = { pickTopic, buildResearchBundle, writePost, attachImages, reviewTitle, ...deps.steps };
   const budget = new RunBudget({
     deadlineMs: deps.limits?.deadlineMs ?? config.writer.deadlineMs,
     maxLlmCalls: deps.limits?.maxLlmCalls ?? config.writer.maxLlmCalls,
@@ -146,6 +151,19 @@ export async function runWriterPipeline(persona: AgentPersona, category: string,
     checkpoint();
     partial = { ...partial, title: written.title, body: written.body, sources: written.usedSources, review: written.review };
     if (written.status !== 'passed') return discard(written.reasons.length ? written.reasons : ['review-failed']);
+
+    // 3b) 제목 틀 반복(soft): 최근 제목과 같은 틀이면 제목만 다시 짓는다. 실패해도 원래 제목 유지(폐기 아님). allowRepeat는 제목 "중복" 검사만 생략하므로 이 검사와 무관
+    {
+      const hist = deps.titleHistory ?? deps.recentTexts ?? [];
+      if (hist.length > 0 && !budget.check()) {
+        const fixed = await fixRepeatedTitleFrame(written.title, written.body, hist, persona, { llm, timeoutMs, log: deps.log, callsLeft: () => budget.callsLeft() },
+          written.draft ? (t) => steps.reviewTitle(bundle, written.draft!, t, { llm, timeoutMs, log: deps.log, callsLeft: () => budget.callsLeft() }) : undefined);
+        if (fixed.record) {
+          written = { ...written, title: fixed.title, ...(written.draft && fixed.record.after ? { draft: { ...written.draft, title: fixed.title } } : {}), review: { ...written.review, titleFrame: fixed.record } };
+          partial = { ...partial, title: written.title, review: written.review };
+        }
+      }
+    }
 
     // 4) 이미지(실패해도 글은 그대로)
     written = await steps.attachImages(written, bundle, { vision, fetchImpl: deps.imageFetch, downscale: deps.downscale, log: deps.log });

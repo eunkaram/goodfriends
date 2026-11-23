@@ -46,3 +46,9 @@
 - 2026-11-22 ai-social-topic-title-echo: 3회차 FAIL(보통 1: manual 모드 소문자 이름 추출이 비어 리서치 필터가 조용히 꺼짐 — 실측 요청은 GitHub repo 별칭 덕에만 동작). /orchestrate 4장에 따라 Bryan에게 넘김, 작업 트리 변경 유지.
 - 2026-11-22 ai-social-topic-title-echo: Bryan "1번으로 4회차 진행해" — 3회 한도 넘어 4회차 승인.
 - 2026-11-22 ai-social-topic-title-echo: 4회차 PASS(낮음 5: 한글 전용 수동 주제·괄호 없는 서술형 주제·대문자 단독 일반명사에서 필터 약화/꺼짐(한글 전용은 subject-filter-off 표시), TDZ 선언 순서, 회차 3 #3·#4 유지). 수용.
+- 2026-11-22 ai-social-final-editor: Bryan "QA에서 수정사항이 나오면 계속 수정해. 최대 턴수는 5회" — 추천안(글 전체 편집자 검토) 진행, QA 루프 한도 5회. START=7c9102a
+- 2026-11-22 ai-social-final-editor: 1회차 PASS(보통 이상 없음). Bryan 지시('QA에서 수정사항 나오면 계속 수정')에 따라 낮음 #1(meta 예외가 내용 voice 삭제)·#2(거나 미포함 — 이번 목표인 조건 변형)·#3(재생성 제목 리뷰어 재검토 없음)·#4 수정 위해 2회차.
+- 2026-11-22 ai-social-final-editor: 2회차 FAIL(choiceFlipReasons 기준선 max vs 합계 불일치로 무변경 편집도 전환 오판) → 3회차.
+- 2026-11-22 ai-social-final-editor: 3회차 PASS(보통 이상 없음). 낮음 #1(표식 문장 quote 관련성)·#2·#3(move로 명령 줄만 남는 절)·#4(분할 시 지적 상한)·#5(한정어 추가 미검출) 수정 위해 4회차.
+- 2026-11-22 ai-social-final-editor: 4회차 PASS(보통 이상 없음). 마지막 5회차로 낮음 #3(meta delete로 명령 줄만 남는 절)·#4(주어 이/가 내용 문장 meta 오판)·#6(동의어 컴퓨터→기기)·#7(reviewTitle 테스트) 수정. #1·#2는 리뷰어 방어선·거절 방향이라 수용.
+- 2026-11-23 ai-social-final-editor: 5회차 PASS(보통 이상 없음, 한도 도달). 남은 낮음 6(주어 없는 사실성 문장 meta 판정, repeat delete로 명령 줄만 남는 절, 카드 quote ±300 무관 or, 한국어 출처 condition 교정 미동작, 2글자 줄기 완화, 동의어 정규화 어색함) — 리뷰어 방어선·거절 방향이라 수용.

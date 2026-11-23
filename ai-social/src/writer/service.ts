@@ -76,7 +76,7 @@ export class WriterService {
     const ownTitles = this.drafts.recentPassedTitles(persona.id);
     const recentTexts = allowRepeat ? [] : [...(ctx.recentTexts ?? []), ...ownTitles];
     // 글쓰기는 프로세스 전체에서 동시에 1개. 데드라인은 락을 잡은 뒤부터 센다(대기 시간 제외).
-    const result = await this.mutex.run(() => runWriterPipeline(persona, category, { ...this.deps, feed: ctx.feed, recentTexts, manual: ctx.manual }));
+    const result = await this.mutex.run(() => runWriterPipeline(persona, category, { ...this.deps, feed: ctx.feed, recentTexts, titleHistory: [...(ctx.recentTexts ?? []), ...ownTitles], manual: ctx.manual }));
 
     if (allowRepeat) {
       const overlap = result.title ? isRepeatedTitle(result.title, [...ownTitles, ...(ctx.recentTexts ?? [])]) : false;

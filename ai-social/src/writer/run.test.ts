@@ -31,6 +31,7 @@ function stubSteps(over: Partial<WriterSteps> = {}): Partial<WriterSteps> {
     buildResearchBundle: async () => ({ bundle: makeBundle() }),
     writePost: async () => passedWrite(),
     attachImages: async (r) => ({ ...r, images: [], imageRejections: [] }),
+    reviewTitle: async () => [],
     ...over,
   };
 }
@@ -66,6 +67,28 @@ describe('runWriterPipeline', () => {
     expect(r.sources[0].url).toBe('https://a.example/post');
     expect(r.personaId).toBe('p1');
     expect(r.category).toBe('qna');
+  });
+
+  it('제목 틀 반복(soft): 최근 제목과 같은 틀이면 제목만 다시 짓고, 실패해도 폐기하지 않는다 · recentTexts가 비어도(allowRepeat) titleHistory로 동작', async () => {
+    const framed = 'Ollama를 읽다가 새 버전이 눈에 걸린다';
+    const hist = ['MCP를 읽다가 권한 모델이 눈에 걸린다 - 본문'];
+    deps.steps = stubSteps({ writePost: async () => passedWrite({ title: framed }) });
+    deps.recentTexts = []; // allowRepeat: 제목 중복 검사용 이력은 비어 있다
+    deps.titleHistory = hist;
+    deps.llm = mockLlm(() => JSON.stringify({ title: 'Ollama 0.12.3, 무엇이 달라졌나' }));
+    const ok = await runWriterPipeline(persona, 'qna', deps);
+    expect(ok.status).toBe('passed');
+    expect(ok.title).toBe('Ollama 0.12.3, 무엇이 달라졌나');
+    expect(ok.review!.titleFrame).toMatchObject({ before: framed, after: 'Ollama 0.12.3, 무엇이 달라졌나' });
+    deps.llm = mockLlm(() => 'garbage');
+    const kept = await runWriterPipeline(persona, 'qna', deps);
+    expect(kept.status).toBe('passed');
+    expect(kept.title).toBe(framed);
+    expect(kept.review!.titleFrame!.note).toBeTruthy();
+    // 틀이 다르면 제목 호출 없음
+    deps.steps = stubSteps();
+    deps.llm = mockLlm(() => { throw new Error('호출 없음 기대'); });
+    expect((await runWriterPipeline(persona, 'qna', deps)).status).toBe('passed');
   });
 
   it('RobotsChecker가 없으면(타입 우회) 실행 전에 거부한다', async () => {

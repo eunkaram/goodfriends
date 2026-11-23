@@ -216,6 +216,20 @@ export function sentenceSimilarity(a: string, b: string): number {
   return total === 0 ? 0 : (2 * inter) / total;
 }
 
+/** 재진술 비교용 작은 동의어 표(앞 낱말 → 대표 낱말). 한 글에서 같은 대상을 다르게 부르는 흔한 쌍만 둔다(컴퓨터↔기기처럼 별개 개념일 수 있는 쌍은 두지 않는다). */
+export const SYNONYM_TABLE: [RegExp, string][] = [
+  [/리포트|레포트/g, '보고서'],
+  [/이용량/g, '사용량'],
+  [/명령어/g, '명령'],
+  [/메타\s?데이터/g, '메타데이터'],
+];
+/** 동의어 표로 낱말을 대표형으로 바꾼다(재진술 후보 점수·내용어 손실 비교용, 본문은 바꾸지 않는다). */
+export function normalizeSynonyms(text: string): string {
+  let t = text;
+  for (const [re, to] of SYNONYM_TABLE) t = t.replace(re, to);
+  return t;
+}
+
 /** 재진술 후보 기준(절 안 문장 쌍): 글자 2-gram 포함도(짧은 쪽 대비)·Dice·최소 길이. 근거는 handoff(ai-social-intro-install-dedup). */
 export const RESTATE_MIN_OVERLAP = 0.6;
 export const RESTATE_MIN_DICE = 0.45;
@@ -227,8 +241,8 @@ export const RESTATE_MIN_CHARS = 14;
  * 너무 짧은 문장(RESTATE_MIN_CHARS 미만)은 항상 후보가 아니다.
  */
 export function restatementScore(a: string, b: string): { overlap: number; dice: number; shared: number; candidate: boolean } {
-  const na = normForSim(a);
-  const nb = normForSim(b);
+  const na = normForSim(normalizeSynonyms(a));
+  const nb = normForSim(normalizeSynonyms(b));
   if (na.length < RESTATE_MIN_CHARS || nb.length < RESTATE_MIN_CHARS) return { overlap: 0, dice: 0, shared: 0, candidate: false };
   const ba = bigramCounts(na);
   const bb = bigramCounts(nb);
@@ -324,6 +338,37 @@ export function isPredicateOnlyHeadingEcho(sentence: string, heading: string): b
   return BARE_PREDICATE_TAIL.test(s.slice(h.length).trim());
 }
 
+/** 소제목에 "~는 …에서 드러납니다/나옵니다" 식으로 붙어도 새 정보가 되지 않는 일반 낱말(어간 접두 비교). */
+const ECHO_FILLER = ['명확', '분명', '뚜렷', '제약', '사항', '드러', '나타', '나오', '존재', '있습', '있다', '주요', '여러', '다음', '가지', '부분', '내용', '측면', '요소', '특징', '문제', '결국', '크게', '실제', '대표', '핵심', '아래', '이하', '들이', '것들'];
+const isEchoFiller = (w: string) => ECHO_FILLER.some((f) => w.startsWith(f));
+/** 소제목에서 뽑은 핵심 낱말: 조사·어미를 뗀 2글자 이상 한글 줄기(영문은 3자 이상). */
+function echoStems(text: string): string[] {
+  const out = new Set<string>();
+  for (const w of text.replace(/\[(?:F|S)\d+\]/g, '').match(/[A-Za-z][A-Za-z0-9._-]*|[가-힣]+/g) ?? []) {
+    if (/^[A-Za-z]/.test(w)) { if (w.length >= 3) out.add(w.toLowerCase()); continue; }
+    let stem = w;
+    for (let i = 0; i < 2; i++) { const m = stem.replace(/(?:으로써|으로서|으로|에서는|에서|에게|에는|들은|들이|들을|들|하고|이고|입니다|합니다|됩니다|와|과|은|는|이|가|을|를|의|도|에|로|만)$/, ''); if (m.length < 2) break; stem = m; }
+    if (stem.length >= 2) out.add(stem);
+  }
+  return [...out];
+}
+
+/**
+ * 소제목 핵심 낱말을 포함하고 소제목 밖의 새 내용어가 (일반 낱말 빼고) 없는 문장인가
+ * ("단점과 한계는 명확한 제약 사항들에서 드러납니다." → 에코. "단점과 한계는 릴레이 의존에서 나옵니다." → 새 낱말 릴레이·의존이 있어 에코 아님).
+ * 숫자·영문 낱말이 있으면 새 정보라 에코가 아니다. 호출부가 "섹션 첫 문장·근거 표식 없음"을 따로 정한다.
+ */
+export function isLooseHeadingEcho(sentence: string, heading: string): boolean {
+  if (/\d/.test(sentence)) return false;
+  const hs = echoStems(heading).filter((w) => !isEchoFiller(w));
+  if (hs.length === 0 || heading.replace(/\s+/g, '').length < 4) return false;
+  const ss = echoStems(sentence);
+  const have = hs.filter((h) => ss.some((w) => w === h || w.startsWith(h) || h.startsWith(w)));
+  if (have.length < Math.max(1, Math.ceil(hs.length * 0.6))) return false;
+  const extra = ss.filter((w) => !isEchoFiller(w) && !hs.some((h) => w === h || w.startsWith(h) || h.startsWith(w)) && !/^(?:드러납|나옵|나타납|존재합|있습|보입)/.test(w) && !/(?:습니다|입니다|니다)$/.test(w));
+  return extra.length === 0;
+}
+
 /**
  * 섹션 문단들에서 소제목을 되풀이한 문장(마침표가 붙은 소제목 줄 등)을 지운다(제자리). 명령 줄은 건드리지 않는다. 지운 문장 목록을 돌려준다.
  * 모델이 소제목 줄을 본문에 에코하면 종결 부호 보정이 "소제목." 문장을 만들어 리뷰어 판정·원문 대조를 낭비하므로 기계로 걷는다.
@@ -336,6 +381,12 @@ export function stripHeadingEchoes(paragraphs: DraftSentence[][], heading: strin
       if (!para[i].code && (isHeadingEcho(para[i].text, heading) || isPredicateOnlyHeadingEcho(para[i].text, heading))) removed.unshift(...para.splice(i, 1).map((x) => x.text));
     }
   }
+  // 넓은 판정: 섹션 첫 문장(근거 표식 없음)이 소제목 낱말 + 일반 낱말뿐이면 지운다(절에 문장이 하나 더 남을 때만)
+  const first = paragraphs[0]?.[0];
+  if (first && !first.code && first.cardIds.length === 0 && !(first.srcIds?.length) && paragraphs.flat().filter((x) => !x.code).length >= 2 && isLooseHeadingEcho(first.text, heading)) {
+    removed.unshift(...paragraphs[0].splice(0, 1).map((x) => x.text));
+  }
+  for (let p = paragraphs.length - 1; p >= 0; p--) if (paragraphs[p].length === 0) paragraphs.splice(p, 1);
   return removed;
 }
 
@@ -1010,4 +1061,38 @@ export function findStyleViolations(draft: Draft, style: StyleProfileLike): Map<
     for (const k of mism) add(k, `문체 프로필: 글 전체 종결 말투를 ${style.register}로 일관해야 한다(이 문장만 어미를 맞춰 고칠 것)`);
   }
   return out;
+}
+
+// ── 제목 틀 반복 ─────────────────────────────────────────────────────
+
+/** 제목의 "틀" 낱말: 서술어·연결 어미로 끝나는 어절("읽다가", "걸린다", "보인다"). 주제 이름·명사는 틀이 아니다. */
+export function titleFrameTokens(title: string): string[] {
+  const words = title.normalize('NFC').replace(/[…·.,!?:;"'“”‘’()\[\]~\-—]+/g, ' ').split(/\s+/).filter(Boolean);
+  const out = new Set<string>();
+  for (const w of words) if (/^[가-힣]{2,}$/.test(w) && /(?:다가|한다|린다|는다|인다|있다|없다|보다|쓰다|읽다|다|나요|까|네요|군요)$/.test(w) && w.length >= 3) out.add(w);
+  return [...out];
+}
+
+/** 최근 글 발췌("제목 - 본문…" 또는 제목만)에서 제목 부분을 뽑는다. */
+export function titleOfRecent(text: string): string {
+  const line = text.split('\n')[0];
+  const at = line.indexOf(' - ');
+  return (at > 0 ? line.slice(0, at) : line).trim().slice(0, 100);
+}
+
+/**
+ * 제목이 최근 제목들과 같은 틀인가("…를 읽다가 … 눈에 걸린다" 반복). 틀 낱말(서술어·연결 어미 어절)이 둘 이상 겹치거나, 끝 두 어절이 같으면 같은 틀.
+ * 반환은 겹친 최근 제목(없으면 null). 제목 앞부분 중복(isRepeatedTitle)과 별개이고, 폐기 사유가 아니라 제목 재생성 유도에만 쓴다.
+ */
+export function findRepeatedTitleFrame(title: string, recent: string[]): string | null {
+  const mine = titleFrameTokens(title);
+  const tail = (t: string) => t.normalize('NFC').replace(/[…·.,!?:;"'“”‘’]+/g, ' ').split(/\s+/).filter(Boolean).slice(-2).join(' ');
+  const myTail = tail(title);
+  for (const r of recent) {
+    const rt = titleOfRecent(r);
+    if (!rt) continue;
+    const shared = titleFrameTokens(rt).filter((w) => mine.includes(w));
+    if (shared.length >= 2 || (myTail.length >= 5 && myTail === tail(rt) && myTail.split(' ').length === 2)) return rt;
+  }
+  return null;
 }
