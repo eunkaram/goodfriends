@@ -142,7 +142,7 @@ export async function runWriterPipeline(persona: AgentPersona, category: string,
     partial = { facts: bundle.facts };
 
     // 3) 작성·검증
-    let written: Awaited<ReturnType<typeof writePost>> & { images?: AttachedImage[]; imageRejections?: ImageRejection[]; imageReport?: ImageReport } = await steps.writePost(bundle, persona, { llm, timeoutMs, log: deps.log, now: deps.now?.() });
+    let written: Awaited<ReturnType<typeof writePost>> & { images?: AttachedImage[]; imageRejections?: ImageRejection[]; imageReport?: ImageReport } = await steps.writePost(bundle, persona, { llm, timeoutMs, log: deps.log, now: deps.now?.(), callsLeft: () => budget.callsLeft() });
     checkpoint();
     partial = { ...partial, title: written.title, body: written.body, sources: written.usedSources, review: written.review };
     if (written.status !== 'passed') return discard(written.reasons.length ? written.reasons : ['review-failed']);

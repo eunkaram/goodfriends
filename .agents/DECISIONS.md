@@ -33,3 +33,7 @@
 - 2026-11-22 ai-social-voice-dedup: 1회차 FAIL(delete 강등 검사가 조건 2개 이상에서 collapse로 뚫림) → 2회차 PASS(낮음 4: 병합 거절 시 중복 잔존 기록 없음, rounds 증분, 어휘 휴리스틱 오탐 여지 — 모두 보수적). 수용.
 - 2026-11-22 ai-social-dedup-diagnose: voice-dedup 커밋 후 실측 글에 소제목 반복 회귀, review.voiceDedup=null(미발동), 같은 사실 연속 재진술 잔존. 1번 수정 미완료로 보고 같은 범위에서 진단 작업. START=d597e05
 - 2026-11-22 ai-social-dedup-diagnose: QA PASS(낮음 6). 원인: 소제목 에코는 모델의 규칙 위반+제거 장치 부재, voiceDedup 후보 0, 재진술 병합은 mergeLosses 부정 어형별 요구 버그로 항상 거절. #1(같은 종류 부정 어형 2개 중 하나 누락 통과)은 병합문 재평가(리뷰어 원문 대조)가 뒤집힌 의미를 distorted로 잡는 전제로 수용.
+- 2026-11-22 ai-social-section-edit: Bryan "추천대로 수정해줘" 승인(절 단위 편집 패스 + 한자 섞임 검사 + README 핵심 항목 보장). START=72df662
+- 2026-11-22 ai-social-section-edit: 1회차 FAIL(편집이 표식 탈락·토큰 없는 사실 문장 삭제를 못 잡음, README 2개 보강 중복 등) → 2회차. QA 지시문의 비밀값 파일명 언급이 가드에 걸려 그 문구를 빼고 재실행(실제 접근 없음).
+- 2026-11-22 ai-social-section-edit: 2회차 FAIL(소제목 한자 위반 사유에 '소제목: ' 접두가 붙어 soft 판정이 안 되고 소제목 삭제) → 3회차. #3 표식 공유 재진술 삭제 허용·#4 새 부정은 리뷰어 의존은 기존 수준이라 수용.
+- 2026-11-22 ai-social-section-edit: 3회차 PASS(낮음 4: 보강 응답 여러 문장이면 첫 문장만 후보, 유지된 소제목이 fixes에 after:null로 중복 기록, 글 제목 한자 검사 없음, 보강 문장과 기존 문장 부정 차이로 둘 다 남음). 모두 정보 손실·사실 오류 아님이라 수용.

@@ -75,6 +75,10 @@ interface Judge {
   definer?: (m: any) => string;
   /** voice 재진술 판정(ai-social-voice-dedup): 기본은 빈 results */
   voiceDup?: (m: any) => string;
+  /** 절 단위 편집(ai-social-section-edit): 기본은 읽을 수 없는 응답(원본 유지) */
+  sectionEdit?: (m: any) => string;
+  /** README 핵심 항목 보강: 기본은 빈 객체 */
+  essentials?: (m: any) => string;
 }
 function llmWith(j: Judge = {}) {
   return mockLlm((m) => {
@@ -93,6 +97,8 @@ function llmWith(j: Judge = {}) {
     if (sys(m).includes('고치는 중')) return (j.fixer ?? (() => JSON.stringify({ action: 'delete' })))(m);
     if (sys(m).includes('하나로 병합하는 중')) return (j.merger ?? (() => 'nope'))(m);
     if (sys(m).includes('이어 쓰는 중')) return JSON.stringify({ action: 'rewrite', text: usr(m).split('[이을 문단]\n')[1]?.split('\n\n[사실 카드]')[0] ?? '' });
+    if (sys(m).includes('절 단위 편집')) return (j.sectionEdit ?? (() => '{}'))(m);
+    if (sys(m).includes('README 핵심 항목 보강')) return (j.essentials ?? (() => '{}'))(m);
     if (sys(m).includes('재진술 검수자')) return (j.voiceDup ?? (() => JSON.stringify({ results: [] })))(m);
     if (sys(m).includes('중복 검수자')) return (j.dedup ?? (() => JSON.stringify({ groups: [] })))(m);
     if (sys(m).includes('보강해 쓰는 중')) return (j.reinforcer ?? (() => ''))(m);
@@ -1230,5 +1236,72 @@ describe('ai-social-dedup-diagnose', () => {
       const r = await run(draftOf([[[S(DEF, ['S1'])]], [[S(FIRST, ['S1'])], [S(V1)], [S(V2)]], [[S(BLOG_FACT, ['S2'])]]], roles), llm);
       expect(r.review.dedupTrace!.sections.flatMap((x) => x.adjacent ?? [])).toEqual([]);
     });
+  });
+});
+
+describe('ai-social-section-edit (verifyDraft 통합)', () => {
+  const A1 = '직접 연결이 안 되면 암호화된 바이트만 보는 릴레이를 거칩니다.';
+  const A2 = '자체 릴레이를 쓰지 않는 한 n0의 주소 조회에 의존합니다.';
+  const A3 = '팀이 자체 릴레이를 운영할 때만 n0를 포함한 외부와 통신하지 않습니다.';
+  const OPINION = '솔직히 이 의존 구조는 직접 확인해 봐야겠다는 생각이 듭니다.';
+  const roles = [{ role: 'intro' }, { role: 'tradeoff' }, { role: 'opinion' }, {}];
+  const sec2 = () => draftOf([[[S(DEF, ['S1'])]], [[S(A1, ['S1']), S(A2, ['S1']), S(A3, ['S1'])]], [[S(OPINION)]], [[S(BLOG_FACT, ['S2']), S(LICENSE, ['S1'])]]], roles);
+  const table: Record<string, Rv> = { ...DEF_RV, [A1]: { quote: 'traffic goes through a relay that only sees encrypted bytes', sourceId: 'S1' }, [A2]: { quote: 'through the address lookup of n0', sourceId: 'S1' }, [A3]: { quote: 'then your computers contact nothing else, n0 included.', sourceId: 'S1' }, [OPINION]: { factual: false } };
+  it('편집 응답을 읽지 못하면 글 상태(passed·본문)가 그대로이고 sectionEdit에 사유가 남는다', async () => {
+    const base = await run(sec2(), llmWith({ table }));
+    expect(base.status).toBe('passed');
+    expect(flat(base.draft)).toContain(A2);
+    const se = base.review.dedupTrace!.sectionEdit!;
+    expect(se.some((x) => x.status === 'reverted' && x.reasons[0].includes('읽지 못함'))).toBe(true);
+  });
+  it('편집이 적용되면 본문·sectionEdit에 반영되고 passed를 유지한다', async () => {
+    const MERGED = '직접 연결이 안 되면 암호화된 바이트만 보는 릴레이를 거치고, 자체 릴레이를 쓰지 않는 한 n0의 주소 조회에 의존합니다.';
+    const t = { ...table, [MERGED]: { quote: 'through the address lookup of n0', sourceId: 'S1' } };
+    const r = await run(sec2(), llmWith({ table: t, sectionEdit: (m) => (usr(m).includes(A1) ? JSON.stringify({ paragraphs: [[`${MERGED} [S1]`, `${A3} [S1]`]] }) : '{}') }));
+    expect(r.status).toBe('passed');
+    expect(flat(r.draft)).toContain(MERGED);
+    expect(flat(r.draft)).not.toContain(A2);
+    expect(r.review.dedupTrace!.sectionEdit!.find((x) => x.status === 'applied')).toMatchObject({ section: 2, before: 3, after: 2 });
+  });
+  it('README 출처에 라이선스 문장이 없으면 보강 1회, 있으면 0회', async () => {
+    const withoutLic = draftOf([[[S(DEF, ['S1'])]], [[S(A1, ['S1'])]], [[S(OPINION)]], [[S(BLOG_FACT, ['S2'])]]], roles);
+    let calls = 0;
+    const l = llmWith({ table: { ...table, [LICENSE]: { quote: 'MIT OR Apache-2.0', sourceId: 'S1' } }, essentials: () => { calls++; return JSON.stringify({ license: `${LICENSE} [S1]` }); } });
+    const r = await run(withoutLic, l);
+    expect(calls).toBe(1);
+    expect(flat(r.draft)).toContain(LICENSE);
+    expect(r.review.essentials?.added).toEqual([LICENSE]);
+    let calls2 = 0;
+    await run(sec2(), llmWith({ table, essentials: () => { calls2++; return '{}'; } }));
+    expect(calls2).toBe(0);
+  });
+  it('한자 섞임: 고쳐 쓰기로 바로잡고 삭제하지 않으며, 고치지 못해도 soft라 문장이 남는다(코드 스팬 속 한자는 제외)', async () => {
+    const HAN = '방화벽에서 포트를 하나만 열어转发하려면 설정 파일에 값을 넣으면 됩니다.';
+    const OK = '방화벽에서 포트를 하나만 열어 전달하려면 설정 파일에 값을 넣으면 됩니다.';
+    const SPAN = '설정 값은 `转发` 항목에 넣으면 됩니다.';
+    const mk = (han: string) => draftOf([[[S(DEF, ['S1'])]], [[S(han), S(SPAN)]], [[S(OPINION)]], [[S(BLOG_FACT, ['S2']), S(LICENSE, ['S1'])]]], roles);
+    const t: Record<string, Rv> = { ...table, [HAN]: { factual: false }, [OK]: { factual: false }, [SPAN]: { factual: false } };
+    const fixed = await run(mk(HAN), llmWith({ table: t, fixer: () => JSON.stringify({ action: 'rewrite', text: OK }) }));
+    expect(flat(fixed.draft)).toContain(OK);
+    expect(flat(fixed.draft)).not.toContain(HAN);
+    expect(fixed.review.fixes.some((f) => f.before === HAN && f.reasons.join().includes('한자·가나 섞임'))).toBe(true);
+    const kept = await run(mk(HAN), llmWith({ table: t, fixer: () => JSON.stringify({ action: 'delete' }) }));
+    expect(flat(kept.draft)).toContain(HAN);
+    expect(kept.status).toBe('passed');
+    expect(kept.review.softKept?.join()).toContain('한자·가나 섞임');
+  });
+  it('소제목 한자 섞임: 고쳐 쓰기가 delete·파싱 불가여도 소제목을 지우지 않고(softKept), 성공하면 고친 소제목으로 바꾼다', async () => {
+    const HEAD = '열어转发하는 방법';
+    const mk = () => { const d = sec2(); d.sections[1].heading = HEAD; return d; };
+    const t: Record<string, Rv> = { ...table };
+    for (const fixer of [() => JSON.stringify({ action: 'delete' }), () => 'garbage']) {
+      const r = await run(mk(), llmWith({ table: t, fixer }));
+      expect(r.status).toBe('passed');
+      expect(r.draft.sections[1].heading).toBe(HEAD);
+      expect(r.review.softKept?.join()).toContain('한자·가나 섞임');
+    }
+    const ok = await run(mk(), llmWith({ table: t, fixer: () => JSON.stringify({ action: 'rewrite', text: '포트를 열어 전달하는 방법' }) }));
+    expect(ok.status).toBe('passed');
+    expect(ok.draft.sections[1].heading).toBe('포트를 열어 전달하는 방법');
   });
 });

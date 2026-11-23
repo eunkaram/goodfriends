@@ -19,6 +19,8 @@ export interface WriterDeps {
   log?: (msg: string) => void;
   /** 프롬프트에 넣는 출처 원문 글자 수 상한(생략하면 config.writer.sourceChars*). */
   sourceLimits?: SourceLimits;
+  /** 남은 LLM 호출 수(실행 예산이 있을 때만). 선택 단계(절 편집·README 보강)가 예산을 남겨 두고 건너뛰는 데 쓴다. */
+  callsLeft?: () => number;
 }
 
 export interface SourceLimits {

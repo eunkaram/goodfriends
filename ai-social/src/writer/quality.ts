@@ -632,7 +632,8 @@ export function findAbsenceClaim(text: string): string | null {
 /** 위반 사유 접두: 한국어 글 안의 번역 안 된 영어 일반명사구 / 번역투. 오탐이 글 폐기·문장 삭제로 이어지지 않도록 "고쳐 쓰기만" 하고 끝내 못 고치면 원문 그대로 둔다. */
 export const ENGLISH_MIX_PREFIX = '영어 섞임:';
 export const TRANSLATIONESE_PREFIX = '번역투:';
-export const SOFT_REASON_PREFIXES = [ENGLISH_MIX_PREFIX, TRANSLATIONESE_PREFIX] as const;
+export const CJK_MIX_PREFIX = '한자·가나 섞임:';
+export const SOFT_REASON_PREFIXES = [ENGLISH_MIX_PREFIX, TRANSLATIONESE_PREFIX, CJK_MIX_PREFIX] as const;
 export const isSoftReason = (r: string): boolean => SOFT_REASON_PREFIXES.some((p) => r.startsWith(p));
 
 /** 한 단어만으로도 일반명사라 번역해야 하는 영어(고유명사·제품명은 대문자/목록 밖이라 제외). */
@@ -683,6 +684,19 @@ export const TRANSLATIONESE_RULES: { id: string; re: RegExp; message: string }[]
 
 export function translationeseReasons(text: string): string[] {
   return TRANSLATIONESE_RULES.filter((r) => r.re.test(text)).map((r) => `${TRANSLATIONESE_PREFIX} ${r.message}`);
+}
+
+/**
+ * 한국어 문장에 섞인 한자(CJK 통합 한자)·히라가나·가타카나(예: "포트를 하나만 열어转发하려면")를 찾는다.
+ * 제외: 백틱 코드·URL·[F#]/[S#] 마커, 출처 원문에 그 글자열이 그대로 있는 고유명사 표기(sourceText). 한글이 3자 미만인 문장(명령·고유명사 나열)은 보지 않는다.
+ * 영어 섞임·번역투처럼 고쳐 쓰기만 하고 삭제하지 않는다(soft).
+ */
+const CJK_RUN_RE = /[\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+/g;
+export function cjkMixReasons(text: string, sourceText = ''): string[] {
+  if ((text.match(/[가-힣]/g) ?? []).length < 3) return [];
+  const cleaned = text.replace(/`[^`]*`/g, ' ').replace(/https?:\/\/\S+/g, ' ').replace(/\[(?:F|S)\d+\]/g, ' ');
+  const runs = [...new Set(cleaned.match(CJK_RUN_RE) ?? [])].filter((r) => !sourceText.includes(r));
+  return runs.map((r) => `${CJK_MIX_PREFIX} "${r}"은(는) 한국어 글에 섞인 한자·일본어 문자 — 자연스러운 한국어로 바꾸세요(코드·URL·원문 고유명사 표기는 그대로 둠)`);
 }
 
 /**

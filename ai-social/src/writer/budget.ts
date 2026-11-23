@@ -34,6 +34,11 @@ export class RunBudget {
     return this.now() - this.startedAt;
   }
 
+  /** 남은 LLM 호출 수(선택 단계가 예산을 남겨 두고 건너뛰는 데 쓴다) */
+  callsLeft(): number {
+    return Math.max(0, this.limits.maxLlmCalls - this.llmCalls);
+  }
+
   remainingMs(): number {
     return this.limits.deadlineMs - this.elapsedMs();
   }

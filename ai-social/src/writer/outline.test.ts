@@ -53,6 +53,15 @@ describe('generateOutline', () => {
     expect(llm.calls).toHaveLength(2);
     expect(llm.calls[1].messages[1].content).toContain('이전 응답 문제');
   });
+  it('프롬프트가 README 핵심 항목(설치 명령·라이선스·익명 아님)을 섹션에 배정하도록 지시한다', async () => {
+    const llm = mockLlm(() => JSON.stringify(GOOD_OUTLINE));
+    await generateOutline(makeBundle(), persona, { llm });
+    const system = llm.calls[0].messages[0].content;
+    expect(system).toContain('README의 핵심 항목');
+    expect(system).toMatch(/설치 명령.*usage/);
+    expect(system).toMatch(/라이선스/);
+    expect(system).toMatch(/익명이 아니다.*tradeoff/);
+  });
   it('두 번 다 실패하면 throw', async () => {
     const llm = mockLlm(() => 'not json');
     await expect(generateOutline(makeBundle(), persona, { llm })).rejects.toThrow(OutlineError);
