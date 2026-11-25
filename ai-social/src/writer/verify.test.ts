@@ -96,6 +96,8 @@ function scripted(verdictFor: (s: string) => string, fixer: (m: any) => string) 
       return JSON.stringify({ reviews: lines.map((l) => ({ i: Number(l[1]), sentence: l[2], verdict: verdictFor(l[2]), cardIds: [], note: 'n' })) });
     }
     if (sys(m).includes('고치는 중')) return fixer(m);
+    // 사전 필터가 2-gram 유사 쌍도 받으므로 절 단위 중복 판정이 불릴 수 있다(묶음 없음)
+    if (sys(m).includes('중복 검수자')) return JSON.stringify({ groups: [] });
     return undefined;
   });
 }

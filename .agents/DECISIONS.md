@@ -52,3 +52,7 @@
 - 2026-11-22 ai-social-final-editor: 3회차 PASS(보통 이상 없음). 낮음 #1(표식 문장 quote 관련성)·#2·#3(move로 명령 줄만 남는 절)·#4(분할 시 지적 상한)·#5(한정어 추가 미검출) 수정 위해 4회차.
 - 2026-11-22 ai-social-final-editor: 4회차 PASS(보통 이상 없음). 마지막 5회차로 낮음 #3(meta delete로 명령 줄만 남는 절)·#4(주어 이/가 내용 문장 meta 오판)·#6(동의어 컴퓨터→기기)·#7(reviewTitle 테스트) 수정. #1·#2는 리뷰어 방어선·거절 방향이라 수용.
 - 2026-11-23 ai-social-final-editor: 5회차 PASS(보통 이상 없음, 한도 도달). 남은 낮음 6(주어 없는 사실성 문장 meta 판정, repeat delete로 명령 줄만 남는 절, 카드 quote ±300 무관 or, 한국어 출처 condition 교정 미동작, 2글자 줄기 완화, 동의어 정규화 어색함) — 리뷰어 방어선·거절 방향이라 수용.
+- 2026-11-24 ai-social-editor-merge·ai-social-register-title: Bryan "모두 고쳐 반복수정, 최대 3회" — DTnXx1gFPTo 결함 전부 수정, QA 루프 작업당 최대 3회. START=fefcbc7
+- 2026-11-24 ai-social-editor-merge: 1회차 FAIL(보통 #1 마이그레이션 쌍 미판정 원인 미확정·테스트가 BASE에서도 통과, #2 2-gram 분기 직접 테스트 없음) → 2회차, 낮음 #3~#6 함께.
+- 2026-11-24 ai-social-editor-merge: 2회차 PASS(보통 이상 없음). 지시('모두 고쳐 반복수정, 최대 3회')에 따라 마지막 3회차로 낮음 #1(사유 문구)·#2(extractTokens 테스트)·#4(예고 삭제 역할 보호) 수정. #3 도달 불가·#5 요구 문구대로 구현이라 수용.
+- 2026-11-24 ai-social-editor-merge: 3회차 PASS(한도 도달). 남은 낮음 2(tradeoff·opinion 유일 voice 예고 문장 잔존, 사유 문자열 분기) — 보호 방향·동작 정상이라 수용.

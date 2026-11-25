@@ -1305,3 +1305,54 @@ describe('ai-social-section-edit (verifyDraft 통합)', () => {
     expect(ok.draft.sections[1].heading).toBe('포트를 열어 전달하는 방법');
   });
 });
+
+describe('ai-social-editor-merge: 보강 문장 재진술·사전 필터 2-gram 분기', () => {
+  const roles = [{ role: 'intro' }, { role: 'tradeoff' }, { role: 'opinion' }];
+  const FACT_ONLY = '설치는 터미널에서 한 줄이면 충분하다고 합니다.';
+  // 보강 문장이 기존 사실 문장을 되풀이(DTnXx1gFPTo: 보강된 한계 절이 앞 문장과 같은 말을 함)
+  const RESTATE = '설치는 터미널에서 한 줄이면 충분하다는 점이 눈에 띈다.';
+  const base = () => draftOf([[[S(DEF, ['S1'])]], [[S(FACT_ONLY, ['S2'])]], [[S('오프라인 메시지는 대기합니다.', ['S1'])]]], roles);
+  const table: Record<string, Rv> = { ...DEF_RV, [FACT_ONLY]: { quote: 'Setup takes one line in a terminal.', sourceId: 'S2' }, '오프라인 메시지는 대기합니다.': { quote: 'Messages to someone offline wait', sourceId: 'S1' }, [RESTATE]: { factual: false, absenceOk: true } };
+
+  it('보강으로 들어온 문장은 앞선 단계가 끝난 뒤에도 기존 문장과 재진술 후보로 비교된다(restateLate)', async () => {
+    let judged = 0;
+    const llm = llmWith({
+      table,
+      reinforcer: () => RESTATE,
+      voiceDup: (m) => { judged++; return JSON.stringify({ results: [...usr(m).matchAll(/^(\d+)\.\nA: /gm)].map((l) => ({ id: Number(l[1]), action: 'keep' })) }); },
+    });
+    const r = await run(base(), llm);
+    expect(r.status).toBe('passed');
+    expect(r.review.reinforced).toContain('tradeoff');
+    const late = r.review.dedupTrace!.restateLate!;
+    expect(late.candidates).toBeGreaterThanOrEqual(1);
+    expect(late.judged?.some((x) => x.earlier === FACT_ONLY && x.later === RESTATE)).toBe(true);
+    expect(judged).toBeGreaterThanOrEqual(1);
+  });
+
+  it('보강으로 늘어난 문장이 없으면(보강 없음) restateLate는 기록하지 않는다', async () => {
+    const r = await run(base(), llmWith({ table }));
+    expect(r.review.dedupTrace!.restateLate).toBeUndefined();
+  });
+
+  describe('사전 필터: 핵심어 겹침 < 2여도 2-gram 재진술 쌍이면 판정 후보', () => {
+    const P1 = '릴레이서버를 거쳐서 암호화된바이트만 전달함.';
+    const P2 = '릴레이 서버를 거쳐 암호화된 바이트만 상대에게 넘겨 줍니다.';
+    const q = { quote: 'traffic goes through a relay that only sees encrypted bytes', sourceId: 'S1' };
+    it('dupKeywords 겹침은 1개뿐이고 restatementScore는 후보', async () => {
+      const { dupKeywords } = await import('./verify.js');
+      const { restatementScore } = await import('./quality.js');
+      const a = dupKeywords(P1);
+      expect([...dupKeywords(P2)].filter((k) => a.has(k)).length).toBeLessThan(2);
+      expect(restatementScore(P1, P2).candidate).toBe(true);
+    });
+    it('그 쌍이 있는 절은 candidate=true로 중복 판정(호출)을 탄다', async () => {
+      let dedupCalls = 0;
+      const llm = llmWith({ table: { ...DEF_RV, [P1]: q, [P2]: q }, dedup: () => { dedupCalls++; return JSON.stringify({ groups: [] }); } });
+      const r = await run(draftOf([[[S(DEF, ['S1'])]], [[S(P1, ['S1']), S(P2, ['S1'])]], [[S(BLOG_FACT, ['S2'])]]], roles), llm);
+      const sec = r.review.dedupTrace!.sections.find((x) => x.section === 2)!;
+      expect(sec.candidate).toBe(true);
+      expect(dedupCalls).toBeGreaterThanOrEqual(1);
+    });
+  });
+});

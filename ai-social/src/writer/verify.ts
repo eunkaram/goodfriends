@@ -7,7 +7,7 @@ import { AI_TELL_BAN_TEXT } from './outline.js';
 import type { AgentPersona } from '../types.js';
 import { getBlogStyle, loadBlogStyles, renderStyleBlock, pickFrame, type BlogStyle } from '../personas/blog-styles.js';
 import {
-  REWRITE_DUPLICATE_THRESHOLD, addedConnectives, claimsDiffer, findAbsenceClaim, isSoftReason, brokenCommandReasons, buildFactBundles, distinctDomains, findAiTells, cjkMixReasons, hasExperienceClaim, findStyleViolations, headingViolations, isNearDuplicate, polishDraft, restatementScore, sentenceSimilarity,
+  REWRITE_DUPLICATE_THRESHOLD, addedConnectives, claimsDiffer, numberTokens, findAbsenceClaim, isSoftReason, brokenCommandReasons, buildFactBundles, distinctDomains, findAiTells, cjkMixReasons, hasExperienceClaim, findStyleViolations, headingViolations, isNearDuplicate, polishDraft, restatementScore, sentenceSimilarity,
   startsDangling, titleViolations, unitKey, isHeadingEcho, isPredicateOnlyHeadingEcho, isLooseHeadingEcho, normalizeSynonyms, type PolishReport,
 } from './quality.js';
 import { attributionViolations, cardSourceKind, detectSourceKind, usedSourceKinds, sourceKindViolations, type SourceKind } from './source-kind.js';
@@ -588,6 +588,8 @@ export interface DedupTrace {
   voice?: DupStageTrace;
   /** 절 안 재진술 쌍(명령 줄 건너편 포함) 기계 후보 + 쌍 판정 단계(절 편집 패스 뒤) */
   restate?: DupStageTrace;
+  /** 정의·의견 보강·README 보강으로 문장이 늘어난 뒤 한 번 더 한 절 안 재진술 판정(보강 문장은 앞선 단계에서 비교된 적이 없다) */
+  restateLate?: DupStageTrace;
 }
 
 export interface DupStageTrace {
@@ -604,12 +606,16 @@ const DUP_STOP = new Set(['the', 'and', 'for', 'that', 'with', 'this', 'are', 'w
 /** 중복 후보 판별용 키워드: 영문 3자+ 단어, 한글 3자+ 단어(끝 조사 제거). */
 export function dupKeywords(text: string): Set<string> {
   const out = new Set<string>();
-  for (const w of text.normalize('NFKC').toLowerCase().match(/[a-z0-9]{3,}|[가-힣]{2,}/g) ?? []) {
-    const k = /^[가-힣]/.test(w) ? w.replace(/(?:으로|에서|이라|은|는|이|가|을|를|과|와|에|의|로|도|만)$/, '') : w;
+  // 버전·숫자 토큰(v1.0.0, 3.5)은 하나의 영문·숫자 토큰으로 읽고, 바로 뒤 한글 조사("v1.0.0으로의")는 따로 떼어 낱말로 세지 않는다
+  for (const w of text.normalize('NFKC').toLowerCase().match(/v?\d+(?:\.\d+)+|[a-z0-9]{3,}|[가-힣]{2,}/g) ?? []) {
+    if (/^[가-힣]/.test(w) && DUP_PARTICLE_ONLY.has(w)) continue;
+    const k = /^[가-힣]/.test(w) ? w.replace(/(?:으로의|으로는|으로도|에서의|으로|에서|이라|은|는|이|가|을|를|과|와|에|의|로|도|만)$/, '') : w;
     if (k.length >= 2 && !DUP_STOP.has(k)) out.add(k);
   }
   return out;
 }
+/** 영문·숫자 토큰 뒤에 붙어 한글 토큰으로 갈라진 조사(그 자체로는 핵심어가 아니다) */
+const DUP_PARTICLE_ONLY = new Set(['으로의', '으로는', '으로도', '으로', '에서의', '에서는', '에서', '에는', '에도', '에서도', '로의', '로는', '이라', '이나', '까지', '부터', '처럼', '보다']);
 const DUP_SHARED_MIN = 2;
 /** 바로 이어지는 두 문장 2차 판정 후보 기준: 공유 핵심어 수·짧은 쪽 대비 비율 */
 const ADJ_DUP_MIN_SHARED = 4;
@@ -890,7 +896,15 @@ async function evaluate(draft: Draft, cards: Map<string, CardRef>, deps: WriterD
           if (shared >= DUP_SHARED_MIN) { candidate = true; break; }
         }
       }
-      if (!candidate) { rec.note = '핵심어가 둘 이상 겹치는 문장 쌍이 없어 판정 안 함'; continue; }
+      // 핵심어 겹침이 모자라도 글자 2-gram 재진술 기준(restatementScore)을 넘는 쌍이면 후보("마이그레이션 자체가 변경 사항을 요구" ↔ "…코드 수정을 요구")
+      for (let a = 0; a < idxs.length && !candidate; a++) {
+        for (let b = a + 1; b < idxs.length; b++) {
+          const ta = entries[idxs[a]].entry.text;
+          const tb = entries[idxs[b]].entry.text;
+          if (restatementScore(ta, tb).candidate && !claimsDiffer(ta, tb)) { candidate = true; break; }
+        }
+      }
+      if (!candidate) { rec.note = '핵심어가 둘 이상 겹치거나 2-gram 유사도가 높은 문장 쌍이 없어 판정 안 함'; continue; }
       rec.candidate = true;
       for (const g of await sectionDuplicateGroups(idxs.map((i) => entries[i].entry.text), deps)) {
         const members = g.map((n) => idxs[n - 1]);
@@ -2590,9 +2604,15 @@ async function dedupSectionRestatements(
   style: BlogStyle | undefined,
   ctx: FixCtx,
   evalOpts: EvalOpts,
-  review: ReviewReport
+  review: ReviewReport,
+  /** 주어지면 이 문장 본문(공백 정규화) 중 하나를 포함하는 쌍만 후보로 본다(보강으로 새로 들어온 문장) */
+  onlyTexts?: Set<string>
 ): Promise<{ draft: Draft; evaluated?: EvalResult }> {
   let cands = sectionRestatementCandidates(draft);
+  if (onlyTexts) {
+    const at = (u: { s: number; p: number; q: number }) => wsNorm(draft.sections[u.s].paragraphs[u.p][u.q].text);
+    cands = cands.filter((c) => onlyTexts.has(at(c.later)) || onlyTexts.has(at(c.earlier)));
+  }
   let trimNote = '';
   const rt: DupStageTrace = { ran: true, candidates: cands.length };
   (review.dedupTrace ??= { evals: 0, sections: [], merges: [] }).restate = rt;
@@ -2699,6 +2719,89 @@ export function editorWordsLost(deleted: string, kept: string): string[] {
   return contentWordsLost(deleted, kept).filter((w) => !(/^[가-힣]{3,}$/.test(w) && k.includes(w.slice(0, 2))));
 }
 
+/**
+ * 출처 읽기 메타("공식 블로그와 릴리스 노트를 읽고 정리한 메모임."): 글이 무엇을 읽고 쓴 것인지만 말하는 문장.
+ * 표식·숫자·명령이 없고, "읽고 정리한 메모/글/노트/후기"로 끝나며 앞부분이 목적어 명사구(절 아님)일 때만 true(기계로 확실한 경우).
+ */
+export function isSourceReadingMeta(text: string): boolean {
+  const t = text.replace(/\[(?:F|S)\d+\]/g, '').replace(/\s+/g, ' ').trim();
+  // 버전 토큰(v1.0.0, 3.5)은 허용, 그 밖의 숫자(3건·10개)·코드·URL이 있으면 내용 문장
+  if (/\d/.test(t.replace(/\bv?\d+(?:\.\d+)+\b/gi, ' ')) || /`|\$ |https?:/.test(t)) return false;
+  const m = /^(.*?)\s*(?:을|를|와|과)?\s*(?:읽고|읽어|살펴보고|훑어보고)\s*(?:정리|요약|기록|메모)(?:한|했던|해\s*둔|해둔)\s*(?:메모|글|노트|후기|내용|정리)(?:임|입니다|이다|이에요)?[.!]?$/.exec(t);
+  if (!m) return false;
+  const pre = m[1].trim();
+  if (pre.length > 40) return false;
+  if (/[가-힣](?:면|다면|다는|라는|는다|ㄴ다|지만|므로|으며|이며|하며|하고|해도|거나|니다|했다|한다|된다)(?=\s|$)/.test(pre)) return false;
+  if (/않|없|못|때문|경우|할 때|수 있/.test(pre)) return false;
+  return true;
+}
+
+/** 목록·명령 예고로 끝나는 문장("보안 관련 옵션은 이렇습니다." / "다음과 같습니다" / "아래와 같습니다")인가. */
+export function endsWithListLead(text: string): boolean {
+  const t = text.replace(/\[(?:F|S)\d+\]/g, '').trim();
+  return /(?:이렇습니다|이렇다|이러합니다|다음과 같습니다|다음과 같다|다음과 같음|아래와 같습니다|아래와 같다|아래와 같음|이러함|이렇음)\s*[.:!]?$/.test(t);
+}
+
+/**
+ * "예고뿐인" 문장: 목록 예고 서술어(이렇습니다/다음과 같습니다/아래와 같습니다) 앞이 비었거나 대상을 가리키는 짧은 명사구("보안 관련 옵션은")일 때만 true.
+ * 앞에 내용이 있으면(절·부정·조건·수 있음·수치) 요약·주장 문장이라 false이고, 결론·요약·핵심·판단류 주제어("결론은 이렇습니다")도 그 자체가 내용 예고라 false(지우지 않는다).
+ */
+export function isBareListLead(text: string): boolean {
+  if (!endsWithListLead(text)) return false;
+  const t = text.replace(/\[(?:F|S)\d+\]/g, '').trim();
+  const m = /^(.*?)(?:\s*(?:은|는|이|가))?\s*(?:이렇습니다|이렇다|이러합니다|다음과 같습니다|다음과 같다|다음과 같음|아래와 같습니다|아래와 같다|아래와 같음|이러함|이렇음)\s*[.:!]?$/.exec(t);
+  if (!m) return false;
+  const pre = m[1].trim();
+  if (pre === '') return true;
+  if (pre.length > 30) return false;
+  if (/\d/.test(pre.replace(/\bv?\d+(?:\.\d+)+\b/gi, ' '))) return false;
+  if (/결론|요약|정리|핵심|요점|판단|의견|총평|생각|느낌|평가|이유|원인|결과/.test(pre)) return false;
+  if (/[가-힣](?:면|다면|다는|라는|는다|ㄴ다|지만|므로|으며|이며|하며|하고|해도|거나|니다|했다|한다|된다|했던|하는|되는)(?=\s|$)/.test(pre)) return false;
+  if (/않|없|못|때문|경우|할 때|수 있|입니다|이다/.test(pre)) return false;
+  return true;
+}
+
+/** 문장 다음에 오는 문장(같은 문단 다음, 없으면 다음 문단 첫 문장, 절 끝이면 undefined). */
+function nextSentenceOf(sec: Draft['sections'][number], p: number, q: number): DraftSentence | undefined {
+  return sec.paragraphs[p][q + 1] ?? sec.paragraphs[p + 1]?.[0];
+}
+
+/** 바로 뒤가 목록 항목·명령 줄인가(그러면 예고 문장이 제 역할을 한다). */
+function isListOrCommand(x: DraftSentence | undefined): boolean {
+  return !!x && (!!x.code || /^(?:[-*•·]|\d+[.)])\s/.test(x.text.trim()));
+}
+
+/** 근거 표식 없는 예고 문장이고 바로 뒤가 목록·명령 줄이 아니면 끊긴 예고. */
+function isDanglingListLeadAt(sec: Draft['sections'][number], p: number, q: number): boolean {
+  const x = sec.paragraphs[p][q];
+  return isVoiceSentence(x) && isBareListLead(x.text) && !isListOrCommand(nextSentenceOf(sec, p, q));
+}
+
+/**
+ * 끊긴 목록 예고 문장("~은 이렇습니다.")을 기계로 지운다: 근거 표식이 없고, 바로 뒤가 목록 항목·명령 줄이 아니며, 지워도 절에 비코드 문장이 남을 때만.
+ * 삭제 자리는 문맥 이음 대상으로 표시한다. 지운 문장 목록을 돌려준다.
+ */
+export function stripDanglingListLeads(draft: Draft): string[] {
+  const removed: string[] = [];
+  draft.sections.forEach((sec, s) => {
+    for (let p = 0; p < sec.paragraphs.length; p++) {
+      for (let q = 0; q < sec.paragraphs[p].length; q++) {
+        if (!isDanglingListLeadAt(sec, p, q)) continue;
+        const x = sec.paragraphs[p][q];
+        if (sec.paragraphs.flat().filter((y) => y !== x && !y.code).length < 1) continue;
+        // 역할 보호: tradeoff·opinion 절의 마지막 voice 문장은 지우지 않는다(편집자 delete 경로와 같은 기준)
+        if (sec.role && (KEEP_VOICE_ROLES as readonly string[]).includes(sec.role) && sec.paragraphs.flat().filter(isVoiceSentence).length <= 1) continue;
+        sec.paragraphs[p].splice(q, 1);
+        markOrphan(draft, s, p, q);
+        removed.push(x.text);
+        q--;
+      }
+    }
+    sec.paragraphs = sec.paragraphs.filter((para) => para.length > 0);
+  });
+  return removed;
+}
+
 const hasBatchim = (ch: string): boolean => /[가-힣]/.test(ch) && (ch.charCodeAt(0) - 0xac00) % 28 !== 0;
 
 /**
@@ -2802,6 +2905,97 @@ function quoteBelongsToSentence(quote: string, sent: DraftSentence, cards: Map<s
   return false;
 }
 
+/** 거절된 repeat 삭제를 병합으로 바꿔 시도하는 횟수 상한(글 전체)과 한 번에 필요한 호출 수(병합 1 + 재평가 리뷰어 배치 1 + 여유 1) */
+export const EDITOR_MERGE_MAX = 3;
+const EDITOR_MERGE_CALLS = 3;
+export const EDITOR_MERGE_MIN_OVERLAP = 0.3;
+export const EDITOR_MERGE_MIN_SHARED = 3;
+
+/** 병합 짝: overlaps 후보 중 지울 문장과 재진술 겹침(2-gram 포함도)이 가장 큰 문장. 후보가 없으면 undefined. */
+function pickMergePartner(target: DraftSentence, cands: { num: number; sentence: DraftSentence }[]): { num: number; sentence: DraftSentence } | undefined {
+  let best: { c: { num: number; sentence: DraftSentence }; score: number } | undefined;
+  const kt = dupKeywords(target.text);
+  for (const c of cands) {
+    const rs = restatementScore(target.text, c.sentence.text);
+    let shared = 0;
+    for (const k of dupKeywords(c.sentence.text)) if (kt.has(k)) shared++;
+    // 최소 겹침: 글자 2-gram 포함도 EDITOR_MERGE_MIN_OVERLAP 이상이거나 핵심어 EDITOR_MERGE_MIN_SHARED개 이상. 미달이면 후보가 아니다(병합에 LLM을 쓰지 않는다)
+    if (rs.overlap < EDITOR_MERGE_MIN_OVERLAP && shared < EDITOR_MERGE_MIN_SHARED) continue;
+    const score = rs.overlap + shared * 0.01;
+    if (!best || score > best.score) best = { c, score };
+  }
+  return best?.c;
+}
+
+/**
+ * 지울 문장(target)과 겹치는 문장(partner)을 LLM 1회로 한 문장으로 병합하고 검증한다(적용은 호출부). 두 문장의 근거 표식 합집합을 모두 유지해야 하고,
+ * mergeLosses(collapse 없음)·sectionEditNewLinks(새 조건 연결 금지)·한자 섞임·evaluate(리뷰어 원문 대조·noNewClaim·한정어)를 통과해야 한다.
+ * 성공이면 병합 문장, 실패하면 사유 문자열(원 상태 유지). 호출: 병합 1 + 재평가 리뷰어 1(검사를 통과했을 때만).
+ */
+async function tryEditorMerge(
+  target: DraftSentence,
+  partner: DraftSentence,
+  draft: Draft,
+  cards: Map<string, CardRef>,
+  persona: AgentPersona,
+  deps: WriterDeps & { now?: Date },
+  style: BlogStyle | undefined,
+  ctx: FixCtx,
+  rec: EditorPassRecord,
+  posOf: (x: DraftSentence) => { s: number; p: number; q: number } | null
+): Promise<{ sentence: DraftSentence } | string> {
+  const tp = posOf(target);
+  const pp = posOf(partner);
+  if (!tp || !pp) return '문장 위치를 찾지 못함';
+  rec.mergeCalls = (rec.mergeCalls ?? 0) + 1;
+  let text: string | null;
+  try {
+    text = await mergeSentences({ keeper: { kind: 'sentence', ...pp }, others: [{ kind: 'sentence', ...tp }], texts: [partner.text, target.text] }, draft, cards, persona, deps, style, ctx);
+  } catch (err: any) {
+    if (err?.name === 'RunAborted') throw err;
+    return `병합 호출 실패: ${String(err?.message ?? err).slice(0, 80)}`;
+  }
+  if (!text) return '병합 응답을 읽지 못함';
+  const allowedCards = new Set(cards.keys());
+  const allowedSources = new Set(ctx.sources.map((_, i) => `S${i + 1}`));
+  const got = parseSectionText(text, allowedCards, { inlineCode: style?.inlineCode, allowedSources }).flat();
+  if (got.length !== 1 || got[0].code) return '병합문을 한 문장으로 읽지 못함';
+  const g = got[0];
+  if (wsNorm(g.text) === wsNorm(partner.text) && markerIdsOf(g).length === markerIdsOf(partner).length) return '병합문이 겹치는 문장과 같음';
+  const union = [...new Set([...markerIdsOf(target), ...markerIdsOf(partner)])];
+  const newMarks = markerIdsOf(g);
+  const lost = union.filter((id) => !newMarks.includes(id));
+  if (lost.length > 0) return `근거 표식 소실 ${lost.join(',')}`;
+  const stray = newMarks.filter((id) => !union.includes(id));
+  if (stray.length > 0) return `원래 문장에 없던 근거 표식 ${stray.join(',')}`;
+  const originals = [partner.text, target.text];
+  const loss = mergeLosses(originals, g.text, { collapse: false });
+  if (loss.length > 0) return `정보 손실: ${loss.join(' / ')}`;
+  // 새 사실 금지: 병합문의 사실성 토큰(날짜·버전·이름·숫자)과 숫자가 두 원 문장에 있던 것이어야 한다
+  const origKeys = new Set(originals.flatMap((x) => extractTokens(x).map((t) => `${t.kind}:${t.value}`)));
+  const newTok = extractTokens(g.text).filter((t) => !origKeys.has(`${t.kind}:${t.value}`));
+  if (newTok.length > 0) return `새 사실 토큰: ${[...new Set(newTok.map(describeToken))].slice(0, 3).join(', ')}`;
+  const origNums = new Set(originals.flatMap((x) => numberTokens(x)));
+  const newNums = numberTokens(g.text.replace(/\[(?:F|S)\d+\]/g, '')).filter((n) => !origNums.has(n));
+  if (newNums.length > 0) return `새 숫자: ${[...new Set(newNums)].slice(0, 3).join(', ')}`;
+  const links = sectionEditNewLinks(originals, [g.text]);
+  if (links.length > 0) return links.join('; ');
+  const cjk = cjkMixReasons(g.text, ctx.sources.map((x) => x.text).join('\n'));
+  if (cjk.length > 0) return cjk[0].replace(/ — .*$/, '');
+  const secA = draft.sections[pp.s];
+  const secB = draft.sections[tp.s];
+  const mini: Draft = { title: draft.title, sections: [{ role: secA.role ?? 'concept', factIds: [...new Set([...secA.factIds, ...secB.factIds])], paragraphs: [[g]] }] };
+  try {
+    const ev = await evaluate(mini, cards, deps, { skipTitle: true, style, sources: ctx.sources, usedKinds: usedKindsOf(draft, cards, ctx.sources) });
+    const bad = ev.violations.filter((v) => v.unit.kind === 'sentence' && !isSoftOnly(v));
+    if (bad.length > 0) return `재검증 위반: ${bad.map((v) => v.reasons.join('; ').slice(0, 120)).join(' / ')}`;
+  } catch (err: any) {
+    if (err?.name === 'RunAborted') throw err;
+    return `재검증 실패: ${String(err?.message ?? err).slice(0, 80)}`;
+  }
+  return { sentence: g };
+}
+
 export interface EditorIssueRecord {
   kind: EditorIssueKind;
   sentence: number;
@@ -2821,6 +3015,10 @@ export interface EditorPassRecord {
   /** 편집자 LLM 호출 수(재평가·이음 호출은 제외) */
   calls: number;
   issues: EditorIssueRecord[];
+  /** 거절된 repeat 삭제를 두 문장 병합으로 바꿔 시도한 LLM 호출 수 */
+  mergeCalls?: number;
+  /** 편집자 지적 없이 기계로 지운 끊긴 목록 예고 문장 */
+  machineRemoved?: string[];
   note?: string;
 }
 
@@ -2918,7 +3116,16 @@ export async function finalEditorPass(
   clearOrphanMarks(next);
   const rec: EditorPassRecord = { ran: false, calls: 0, issues: [] };
   review.editorPass = rec;
-  if (deps.callsLeft && deps.callsLeft() < FINAL_EDIT_CALL_RESERVE) { rec.note = `LLM 호출 예산 부족으로 생략(남은 ${deps.callsLeft()}회)`; return next; }
+  // 끊긴 목록 예고 문장("~은 이렇습니다." 뒤가 목록·명령 줄이 아님)은 편집자 지적과 무관하게 기계로 지운다(LLM 호출 없음). 모든 반환 경로에서 마지막에 실행
+  const finish = (): Draft => {
+    const removed = stripDanglingListLeads(next);
+    if (removed.length > 0) {
+      rec.machineRemoved = removed.map((t) => t.slice(0, 60));
+      for (const t of removed) review.fixes.push({ before: t, after: null, reasons: ['끊긴 목록 예고 문장(뒤에 목록·명령 줄 없음) 기계 삭제'] });
+    }
+    return next;
+  };
+  if (deps.callsLeft && deps.callsLeft() < FINAL_EDIT_CALL_RESERVE) { rec.note = `LLM 호출 예산 부족으로 생략(남은 ${deps.callsLeft()}회)`; return finish(); }
   if (next.sections.every((sec) => sec.paragraphs.length === 0)) return next;
 
   const items: NumberedSentence[] = listSentences(next).map((u, i) => ({ num: i + 1, s: (u.ref as { s: number }).s, sentence: u.sentence }));
@@ -2939,7 +3146,7 @@ export async function finalEditorPass(
       rec.note = [rec.note, `편집자 호출 실패: ${String(err?.message ?? err).slice(0, 100)}`].filter(Boolean).join(' / ');
     }
   }
-  if (raw.length === 0) return next;
+  if (raw.length === 0) return finish();
 
   const allowedCards = new Set(cards.keys());
   const allowedSources = new Set(ctx.sources.map((_, i) => `S${i + 1}`));
@@ -3049,6 +3256,8 @@ export async function finalEditorPass(
     cur.set(r.issue.sentence, r.newSent);
     logIssue(r.issue, r.it, 'applied', undefined, { after: r.newSent.text });
   }
+  let mergeTries = 0;
+  const claimedPartner = new Set<number>();
   const voiceLeftOf = (s: number) => next.sections[s].paragraphs.flat().filter(isVoiceSentence).length;
   const removeProtected = (s: number, x: DraftSentence, action: EditorAction): string | null => {
     const sec = next.sections[s];
@@ -3070,7 +3279,7 @@ export async function finalEditorPass(
       const heading = next.sections[pos.s].heading;
       const others = issue.overlaps.map((n) => cur.get(n)).filter((x): x is DraftSentence => !!x && x !== target && !x.code);
       const machineOk =
-        (issue.kind === 'meta' && isVoiceSentence(target) && isMetaSentence(target.text)) ||
+        (issue.kind === 'meta' && isVoiceSentence(target) && (isMetaSentence(target.text) || isSourceReadingMeta(target.text) || isDanglingListLeadAt(next.sections[pos.s], pos.p, pos.q))) ||
         (issue.kind === 'heading-echo' && !!heading && isVoiceSentence(target) && next.sections[pos.s].paragraphs.flat().filter((x) => !x.code).length >= 2 && (isHeadingEcho(target.text, heading) || isPredicateOnlyHeadingEcho(target.text, heading) || isLooseHeadingEcho(target.text, heading)));
       // 기계 예외 delete도 삭제 후 절에 비코드 문장이 1개 이상 남아야 한다(명령 줄만 남는 절 금지)
       if (machineOk && next.sections[pos.s].paragraphs.flat().filter((x) => x !== target && !x.code).length < 1) { logIssue(issue, it, 'rejected', '역할 보호: 삭제 후 절에 비코드 문장이 남지 않음'); continue; }
@@ -3081,12 +3290,40 @@ export async function finalEditorPass(
         if (others.length === 0 && restOfSection.length === 0) { logIssue(issue, it, 'rejected', '남는 문장(overlaps)이 지정되지 않음'); continue; }
         const poolMarks = new Set(pool.flatMap(markerIdsOf));
         const lostMarks = markerIdsOf(target).filter((id) => !poolMarks.has(id));
-        if (lostMarks.length > 0) { logIssue(issue, it, 'rejected', `근거 표식이 남는 문장에 없음: ${lostMarks.join(',')}`); continue; }
         const poolText = [...pool.map((x) => x.text), ...(heading ? [heading] : [])].join(' ');
         const words = editorWordsLost(target.text, poolText);
-        if (words.length > 0) { logIssue(issue, it, 'rejected', `내용어가 남는 문장에 없음: ${words.slice(0, 4).join(', ')}`); continue; }
         const losses = mergeLosses([target.text], normalizeSynonyms(poolText), { collapse: false });
-        if (losses.length > 0) { logIssue(issue, it, 'rejected', `정보 손실: ${losses.join(' / ')}`); continue; }
+        const failWhy = lostMarks.length > 0 ? `근거 표식이 남는 문장에 없음: ${lostMarks.join(',')}`
+          : words.length > 0 ? `내용어가 남는 문장에 없음: ${words.slice(0, 4).join(', ')}`
+          : losses.length > 0 ? `정보 손실: ${losses.join(' / ')}` : '';
+        if (failWhy) {
+          // repeat 삭제가 표식·정보 손실로 거절되면, 지울 문장과 겹치는 문장을 한 문장으로 병합해 겹치는 문장 자리에 두고 지울 문장을 삭제한다
+          const usable = issue.overlaps.filter((n) => n !== issue.sentence && !claimed.has(n) && !claimedPartner.has(n)).map((n) => ({ num: n, sentence: cur.get(n) as DraftSentence | null | undefined })).filter((c): c is { num: number; sentence: DraftSentence } => !!c.sentence && !c.sentence.code);
+          // 병합을 시도하지 않은 실제 사유를 가려 기록한다
+          const skipWhy = issue.kind !== 'repeat' ? `${issue.kind} 지적은 병합 대상이 아님`
+            : mergeTries >= EDITOR_MERGE_MAX ? `병합 시도 한도(${EDITOR_MERGE_MAX}회) 소진`
+            : usable.length === 0 ? '겹치는 문장이 모두 제외됨(다른 지적의 대상·이미 병합됨·코드 줄·사라짐)'
+            : '겹치는 문장과 겹침이 너무 작음';
+          const partner = skipWhy === '겹치는 문장과 겹침이 너무 작음' ? pickMergePartner(target, usable) : undefined;
+          if (!partner) { logIssue(issue, it, 'rejected', `${failWhy} (병합 시도 안 함: ${skipWhy})`); continue; }
+          if (deps.callsLeft && deps.callsLeft() < EDITOR_MERGE_CALLS) { logIssue(issue, it, 'rejected', `${failWhy} (병합 시도: 호출 예산 부족)`); continue; }
+          mergeTries++;
+          const merged = await tryEditorMerge(target, partner.sentence, next, cards, persona, deps, style, ctx, rec, posOf);
+          if (typeof merged === 'string') { logIssue(issue, it, 'rejected', `${failWhy} (병합 시도 실패: ${merged})`); continue; }
+          // 적용: 겹치는 문장 자리를 병합문으로 교체하고 지울 문장은 삭제
+          const ppos = posOf(partner.sentence);
+          const tpos = posOf(target);
+          if (!ppos || !tpos) { logIssue(issue, it, 'rejected', `${failWhy} (병합 시도 실패: 병합 대상 문장이 사라짐)`); continue; }
+          next.sections[ppos.s].paragraphs[ppos.p][ppos.q] = merged.sentence;
+          cur.set(partner.num, merged.sentence);
+          claimedPartner.add(partner.num);
+          next.sections[tpos.s].paragraphs[tpos.p].splice(tpos.q, 1);
+          markOrphan(next, tpos.s, tpos.p, tpos.q);
+          review.fixes.push({ before: `${target.text} / ${partner.sentence.text}`, after: merged.sentence.text, reasons: [`편집자 검토(repeat): 두 문장 병합 — ${failWhy}`] });
+          cur.set(issue.sentence, null);
+          logIssue(issue, it, 'applied', `병합: ${failWhy}`, { after: merged.sentence.text });
+          continue;
+        }
       }
       next.sections[pos.s].paragraphs[pos.p].splice(pos.q, 1);
       markOrphan(next, pos.s, pos.p, pos.q);
@@ -3115,7 +3352,7 @@ export async function finalEditorPass(
   for (const sec of next.sections) sec.paragraphs = sec.paragraphs.filter((para) => para.length > 0);
   const appliedAfter = new Set(rec.issues.filter((i) => i.status === 'applied' && i.after).map((i) => i.after));
   review.sentences.push(...evSentences.filter((x) => appliedAfter.has(x.sentence)));
-  return next;
+  return finish();
 }
 
 // ── README 핵심 항목 보장 ─────────────────────────────────────────────
@@ -3361,6 +3598,7 @@ export async function verifyDraft(
   const finish = async (d: Draft): Promise<VerifyResult> => {
     clearOrphanMarks(d);
     let out = d;
+    const textsBefore = new Set(listSentences(out).map((u) => wsNorm(u.sentence.text)));
     try {
       out = await ensureDefinition(out, cards, persona, deps, style, ctx, review);
       out = await reinforceVoiceSections(out, inputDraft, cards, persona, deps, style, ctx, review);
@@ -3368,6 +3606,30 @@ export async function verifyDraft(
     } catch (err) {
       if (!(err instanceof ReviewParseError)) throw err;
       review.voiceGaps = [...(review.voiceGaps ?? []), `보강 검증 실패: ${err.message}`];
+    }
+    // 보강(정의·의견·한계·README 항목)으로 문장이 늘었으면 절 안 재진술을 한 번 더 본다: 보강 문장은 앞선 중복 정리·편집자 단계 뒤에 들어와 기존 문장과 비교된 적이 없다
+    // (DTnXx1gFPTo: 한계 절 보강 문장이 "마이그레이션 자체가 … 요구할 수 있음"을 되풀이). 후보 없으면 호출 0, 실패는 원본 유지.
+    const addedTexts = new Set(listSentences(out).map((u) => wsNorm(u.sentence.text)).filter((t) => !textsBefore.has(t)));
+    if (addedTexts.size > 0) {
+      try {
+        const prevRestate = review.dedupTrace?.restate;
+        const rs = await dedupSectionRestatements(out, cards, persona, deps, style, ctx, { style, sources: bundle.sources }, review, addedTexts);
+        if (review.dedupTrace) {
+          const late = review.dedupTrace.restate;
+          review.dedupTrace.restate = prevRestate;
+          if (late) review.dedupTrace.restateLate = late;
+        }
+        out = rs.draft;
+        if (rs.evaluated) { review.sentences = rs.evaluated.sentences; factStats = rs.evaluated.factStats; }
+        const fixedLate = await repairOrphans(out, cards, persona, deps, style, ctx);
+        out = fixedLate.draft;
+        if (fixedLate.repairs.length > 0) {
+          review.repairs = [...(review.repairs ?? []), ...fixedLate.repairs];
+          review.sentences = [...review.sentences, ...fixedLate.sentences];
+        }
+      } catch (err) {
+        if (!(err instanceof ReviewParseError)) throw err;
+      }
     }
     return gated(out);
   };
