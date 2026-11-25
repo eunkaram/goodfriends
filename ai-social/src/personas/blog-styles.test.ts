@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  DEFAULT_BLOG_STYLE, EMOJI_MAX, FRAMES, PERSONA_IDS, getBlogStyle, loadBlogStyles, pickFrame, renderStyleBlock, validateBlogStyle,
+  DEFAULT_BLOG_STYLE, EMOJI_MAX, INTRO_GUIDE, TITLE_GUIDE, FRAMES, PERSONA_IDS, getBlogStyle, loadBlogStyles, pickFrame, renderStyleBlock, validateBlogStyle,
   type BlogStyle,
 } from './blog-styles.js';
 
@@ -140,5 +140,13 @@ describe('getBlogStyle / pickFrame / renderStyleBlock', () => {
     expect(renderStyleBlock(getBlogStyle('gf-local'), 'steps')).toContain('"~함/~임"으로 끝내지 마세요');
     expect(renderStyleBlock(getBlogStyle('gf-local'), 'steps')).toContain('[말투 우선순위]'); // 페르소나 지침(DB 사본)에 음슴체가 남아 있어도 종결 말투가 우선
     expect(renderStyleBlock(getBlogStyle('gf-agents'), 'review')).toContain('"~해요/~이에요/~거든요/~더라고요/~네요"');
+  });
+  it('gf-local 제목은 메모형(log)이 아니고, 도입·제목 안내에 읽기·따라가기 행위 예시가 없다', () => {
+    expect(getBlogStyle('gf-local').titleStyle).not.toBe('log');
+    for (const g of [INTRO_GUIDE['self-define'], TITLE_GUIDE.log]) {
+      expect(g).not.toMatch(/읽고 정리한 메모|따라가 본 (?:기록|메모)/);
+    }
+    expect(INTRO_GUIDE['self-define']).not.toContain('읽고 정리한');
+    expect(INTRO_GUIDE['self-define']).not.toContain('따라가 본');
   });
 });

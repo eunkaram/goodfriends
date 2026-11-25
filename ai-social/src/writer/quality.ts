@@ -21,6 +21,12 @@ export function findRepoPath(text: string): string | null {
   return null;
 }
 
+/**
+ * 제목 금지 규칙의 프롬프트 문구(제목 재생성 프롬프트가 쓴다). titleViolations의 규칙을 바꾸면 여기도 함께 고친다
+ * (quality.test.ts가 규칙별 대표 제목과 이 문구의 키워드를 짝지어 검사한다).
+ */
+export const TITLE_RULES_TEXT = `금지: 출처를 읽은·따라간 행위를 내세운 제목("~ 읽고 정리한 메모/후기", "~를 읽고", "릴리스 노트 정리", "~ 따라가 본 기록"), 출처 이름(README·공식 블로그 등)을 내세운 제목, 직접 해 봤다는 뜻("써 보니/설치해 보니"), 대괄호 머리표, "owner/repo" 경로, 마크다운 기호, 보고서형("X: Y 분석"·"~ 개요"), 문장형("~합니다/~입니다"·마침표), 메타("~를 정리합니다"·"~에 대해 알아보자"). 내용·관점(무엇이 어떻게 달라졌나·왜 눈에 걸리나)을 말하는 명사구나 질문으로 80자 이하.`;
+
 /** 제목 위반 사유 목록(비면 통과): 머리표 `[...]`, 저장소 경로, 마크다운 기호, 너무 짧거나 긴 제목. */
 export function titleViolations(title: string): string[] {
   const t = title.trim();

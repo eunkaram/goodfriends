@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { generateOutline, validateOutline, structureViolations, OutlineError } from './outline.js';
+import { generateOutline, validateOutline, structureViolations, parseRegeneratedTitle, OutlineError, OutlineTitleError } from './outline.js';
 import { makeBundle, mockLlm, persona } from './write-fixtures.js';
 
 const ids = new Set(['F1', 'F2', 'F3']);
@@ -113,13 +113,12 @@ describe('개요 품질 규칙 (ai-social-blog-quality)', () => {
     const sysPrompt = llm.calls[0].messages[0].content;
     for (const phrase of ['도입', '설치·사용 흐름', '장단점·한계', '정리 의견', '2장 이상', '2곳 이상', '[Local LLM]', 'owner/repo', '용어는 처음 나올 때']) expect(sysPrompt).toContain(phrase);
   });
-  it('제목 위반 응답이면 피드백과 함께 다시 요청하고 3번까지 시도한다', async () => {
-    let n = 0;
-    const llm = mockLlm(() => JSON.stringify({ ...GOOD_OUTLINE, title: n++ < 2 ? '[Local LLM] 정리' : '정리한 글' }));
+  it('제목 위반만이면 개요 재시도 없이 제목만 재생성한다(거절 사유가 재생성 프롬프트에 들어간다)', async () => {
+    const llm = mockLlm((m) => (m[0].content.includes('제목만 다시 짓는') ? JSON.stringify({ title: '정리한 글' }) : JSON.stringify({ ...GOOD_OUTLINE, title: '[Local LLM] 정리' })));
     const o = await generateOutline(makeBundle(), persona, { llm });
     expect(o.title).toBe('정리한 글');
-    expect(llm.calls).toHaveLength(3);
-    expect(llm.calls[1].messages[1].content).toContain('제목 형식 위반');
+    expect(llm.calls).toHaveLength(2);
+    expect(llm.calls[1].messages[1].content).toContain('제목 머리표');
   });
 });
 
@@ -162,5 +161,86 @@ describe('개요 재설계: 블로그 구조·길이 불균형·페르소나 문
     const llm = mockLlm(() => JSON.stringify(n++ === 0 ? { ...GOOD_OUTLINE, sections: [GOOD_OUTLINE.sections[0], GOOD_OUTLINE.sections[2]] } : GOOD_OUTLINE));
     await generateOutline(makeBundle(), persona, { llm });
     expect(llm.calls[1].messages[1].content).toContain('블로그 구조 위반');
+  });
+});
+
+describe('개요 제목만 위반 → 제목 재생성 (ai-social-title-recover)', () => {
+  const BAD = '릴리스 노트와 공식 블로그를 따라가 본 메모';
+  const isRegen = (m: { content: string }[]) => m[0].content.includes('제목만 다시 짓는');
+  it('validateOutline: 나머지가 멀쩡하고 제목만 틀리면 OutlineTitleError(개요 보존)', () => {
+    try {
+      validateOutline({ ...GOOD_OUTLINE, title: BAD }, new Set(['F1', 'F2', 'F3']), { requireStructure: true });
+      throw new Error('통과하면 안 됨');
+    } catch (e: any) {
+      expect(e).toBeInstanceOf(OutlineTitleError);
+      expect(e.outline.sections).toHaveLength(3);
+      expect(e.violations.join()).toContain('읽기형');
+    }
+  });
+  it('첫 시도가 제목만 위반이면 남은 재시도 없이 바로 제목만 재생성한다(총 2호출)', async () => {
+    const llm = mockLlm((m) => (isRegen(m) ? JSON.stringify({ title: 'Ollama 새 버전, 메모리 설정이 달라졌다' }) : JSON.stringify({ ...GOOD_OUTLINE, title: BAD })));
+    const o = await generateOutline(makeBundle(), persona, { llm });
+    expect(o.title).toBe('Ollama 새 버전, 메모리 설정이 달라졌다');
+    expect(o.sections).toHaveLength(3);
+    expect(llm.calls).toHaveLength(2);
+    const regen = llm.calls[1].messages;
+    expect(regen[1].content).toContain(BAD);
+    expect(regen[1].content).toContain('읽기형');
+  });
+  it('재생성 제목도 위반이면 OutlineError(outline-failed로 폐기)', async () => {
+    const llm = mockLlm((m) => (isRegen(m) ? JSON.stringify({ title: '문서를 읽고' }) : JSON.stringify({ ...GOOD_OUTLINE, title: BAD })));
+    await expect(generateOutline(makeBundle(), persona, { llm })).rejects.toThrow(/재생성 후에도/);
+    expect(llm.calls).toHaveLength(2);
+  });
+  it('다른 개요 위반이 섞이면 제목 재생성 없이 기존대로 실패', async () => {
+    const llm = mockLlm(() => JSON.stringify({ title: BAD, sections: [{ purpose: 'p', factIds: ['F99'] }] }));
+    await expect(generateOutline(makeBundle(), persona, { llm })).rejects.toThrow(OutlineError);
+    expect(llm.calls).toHaveLength(3);
+  });
+  it('호출 예산이 없으면 재생성하지 않고 실패', async () => {
+    const llm = mockLlm(() => JSON.stringify({ ...GOOD_OUTLINE, title: BAD }));
+    await expect(generateOutline(makeBundle(), persona, { llm, callsLeft: () => 0 })).rejects.toThrow(/제목 형식 위반/);
+    expect(llm.calls).toHaveLength(1);
+  });
+  it('2번째 시도가 제목만 위반이어도(1번째는 다른 위반) 그 개요를 살려 제목만 재생성한다', async () => {
+    let n = 0;
+    const llm = mockLlm((m) => {
+      if (isRegen(m)) return JSON.stringify({ title: '새 버전에서 달라진 메모리 설정' });
+      return n++ === 0 ? 'not json' : JSON.stringify({ ...GOOD_OUTLINE, title: BAD });
+    });
+    const o = await generateOutline(makeBundle(), persona, { llm });
+    expect(o.title).toBe('새 버전에서 달라진 메모리 설정');
+    expect(llm.calls).toHaveLength(3);
+  });
+  it('제목만 위반이어도 소제목 소실 로그를 남긴다', async () => {
+    const logs: string[] = [];
+    const noHeading = { ...GOOD_OUTLINE, title: BAD, sections: GOOD_OUTLINE.sections.map((s) => ({ ...s, ...(s.role === 'tradeoff' ? { heading: '1. 모델 개요' } : {}) })) };
+    const llm = mockLlm((m) => (isRegen(m) ? JSON.stringify({ title: '새 버전에서 달라진 설정' }) : JSON.stringify(noHeading)));
+    await generateOutline(makeBundle(), persona, { llm, log: (x) => logs.push(x) }).catch(() => undefined);
+    expect(logs.some((l) => l.includes('소제목 없는 섹션') || l.includes('버려진 소제목'))).toBe(true);
+  });
+  it('마지막(3번째) 시도가 제목만 위반 + 소제목 소실이어도 그 개요로 제목만 재생성한다(총 4호출·소제목 로그)', async () => {
+    const logs: string[] = [];
+    const noTradeoff = { ...GOOD_OUTLINE, sections: GOOD_OUTLINE.sections.filter((s) => s.role !== 'tradeoff') };
+    const lastBad = { ...GOOD_OUTLINE, title: BAD, sections: GOOD_OUTLINE.sections.map((s) => (s.role === 'tradeoff' ? { ...s, heading: '1. 모델 개요' } : s)) };
+    let n = 0;
+    const llm = mockLlm((m) => {
+      if (isRegen(m)) return JSON.stringify({ title: '새 버전에서 달라진 설정' });
+      return JSON.stringify(n++ < 2 ? noTradeoff : lastBad);
+    });
+    const o = await generateOutline(makeBundle(), persona, { llm, log: (x) => logs.push(x) });
+    expect(llm.calls).toHaveLength(4);
+    expect(o.title).toBe('새 버전에서 달라진 설정');
+    expect(o.sections).toHaveLength(3);
+    expect(logs.some((l) => l.includes('소제목 없는 섹션 1개') && l.includes('1. 모델 개요'))).toBe(true);
+  });
+  it('재생성 응답이 title 키 없는 JSON이면 "재생성 응답 불량"으로 기록', async () => {
+    const llm = mockLlm((m) => (isRegen(m) ? '{"titles":["가"]}' : JSON.stringify({ ...GOOD_OUTLINE, title: BAD })));
+    await expect(generateOutline(makeBundle(), persona, { llm })).rejects.toThrow(/재생성 응답 불량/);
+    expect(parseRegeneratedTitle('{"titles":["가"]}')).toBe('');
+  });
+  it('parseRegeneratedTitle: JSON·한 줄 텍스트·따옴표', () => {
+    expect(parseRegeneratedTitle('{"title":"가 나 다"}')).toBe('가 나 다');
+    expect(parseRegeneratedTitle('제목: "가 나 다"\n설명')).toBe('가 나 다');
   });
 });

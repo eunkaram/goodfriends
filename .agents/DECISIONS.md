@@ -64,3 +64,7 @@
 - 2026-11-25 ai-social-late-dedup-hapsyo: 1회차 FAIL(보통 #1 병합 2문장 응답에서 표식 없으면 둘째 문장 조용히 버림) → 2회차, 낮음 #2·#3 함께.
 - 2026-11-25 ai-social-late-dedup-hapsyo: 2회차 PASS. 마지막 3회차로 낮음 #1(~함 기계 변환 명사 오변환 — 받은편지함)·#2(병합문=기존 비대상 문장 동일 텍스트 경계) 수정.
 - 2026-11-25 ai-social-late-dedup-hapsyo: 3회차 PASS(한도 도달). 남은 낮음 3(~임 명사 모임·아님 오변환, 병합 기록 귀속 경계, gf-local 프롬프트 공통 예시 해요체) 수용. gpters 문체 변경(다른 세션) 함께 커밋.
+- 2026-11-25 ai-social-title-recover: 재실행 2회 폐기(deadline·outline 제목 위반) — Bryan 요청('모두 고쳐', 글 다시 올리기) 범위의 후속 수정으로 진행, QA 최대 3회. START=58da7fd
+- 2026-11-25 ai-social-title-recover: 1회차 PASS. 낮음 #1~#3 + 제안(첫 시도 제목만 위반이면 바로 제목 재생성 — deadline 완화) 위해 2회차. #4는 정보.
+- 2026-11-25 ai-social-title-recover: 2회차 PASS. 마지막 3회차로 낮음 #1(재생성 프롬프트 금지 목록을 titleViolations와 묶기)·#2(attempt 3 경로 테스트) 수정. #3·#4는 정보·의도라 수용.
+- 2026-11-25 ai-social-title-recover: 3회차 PASS(한도 도달). 남은 낮음 3(규칙-문구 테스트 10건 한정, 대괄호 문구 좁음, JSDoc) 수용.

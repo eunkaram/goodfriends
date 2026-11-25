@@ -3,9 +3,9 @@
  * 길이 상한 없음 — 사실 수·주제에 맞춰 짧은 팁부터 긴 정리까지. 모든 섹션은 실제 사실 카드 id에 근거해야 한다.
  */
 import { buildPersonaPromptPrefix } from '../llm/persona-prompt.js';
-import { getBlogStyle, pickFrame, renderStyleBlock, type BlogStyle, type Frame } from '../personas/blog-styles.js';
+import { TITLE_GUIDE, getBlogStyle, pickFrame, renderStyleBlock, type BlogStyle, type Frame } from '../personas/blog-styles.js';
 import type { AgentPersona } from '../types.js';
-import { headingViolations, sourceDomain, stepPrefixStripped, titleViolations } from './quality.js';
+import { TITLE_RULES_TEXT, headingViolations, sourceDomain, stepPrefixStripped, titleViolations } from './quality.js';
 import type { ResearchBundle } from './types.js';
 import {
   DATA_ONLY_NOTICE,
@@ -50,6 +50,14 @@ export class OutlineError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'OutlineError';
+  }
+}
+
+/** 개요의 다른 부분은 모두 통과했고 제목만 형식 위반인 경우(제목만 다시 만들면 개요를 살릴 수 있다). */
+export class OutlineTitleError extends OutlineError {
+  constructor(message: string, readonly outline: Outline, readonly violations: string[]) {
+    super(message);
+    this.name = 'OutlineTitleError';
   }
 }
 
@@ -102,8 +110,7 @@ export function validateOutline(raw: unknown, validIds: Set<string>, opts: Outli
   if (!o || typeof o !== 'object') throw new OutlineError('개요가 JSON 객체가 아니다');
   const title = typeof o.title === 'string' ? o.title.trim() : '';
   if (!title) throw new OutlineError('개요에 title이 없다');
-  const tv = titleViolations(title);
-  if (tv.length > 0) throw new OutlineError(`제목 형식 위반: ${tv.join('; ')}`);
+  const tv = titleViolations(title); // 제목 위반은 개요의 나머지를 검증한 뒤에 던진다(제목만 틀린 개요는 제목만 다시 만들 수 있게)
   if (!Array.isArray(o.sections)) throw new OutlineError('개요에 sections 배열이 없다');
 
   const all: OutlineSection[] = [];
@@ -158,7 +165,47 @@ export function validateOutline(raw: unknown, validIds: Set<string>, opts: Outli
   const lengthHint: LengthHint = LENGTH_HINTS.includes(o.lengthHint)
     ? o.lengthHint
     : sections.length <= 1 ? 'short' : sections.length <= 3 ? 'medium' : 'long';
-  return { title, angle: typeof o.angle === 'string' ? o.angle.trim() : '', sections, lengthHint, ...(headingDrops.length > 0 ? { headingDrops } : {}) };
+  const outline: Outline = { title, angle: typeof o.angle === 'string' ? o.angle.trim() : '', sections, lengthHint, ...(headingDrops.length > 0 ? { headingDrops } : {}) };
+  if (tv.length > 0) throw new OutlineTitleError(`제목 형식 위반: ${tv.join('; ')}`, outline, tv);
+  return outline;
+}
+
+/** 제목만 재생성할 때 개요가 더 쓰는 LLM 호출 수(개요 시도 최대 3회 + 제목 재생성 1회 = 4). */
+export const TITLE_REGEN_CALLS = 1;
+
+/** 제목 재생성 응답 → 제목 한 줄({"title":"..."} JSON 또는 한 줄 텍스트). */
+export function parseRegeneratedTitle(raw: string): string {
+  const parsed = parseJsonLoose(raw) as any;
+  if (parsed && typeof parsed === 'object') {
+    if (typeof parsed.title !== 'string') return ''; // JSON인데 title 키가 없다 → 불량 응답(호출부가 기록)
+    return parsed.title.trim().replace(/^["'“”‘’]+|["'“”‘’]+$/g, '').trim();
+  }
+  let t = String(raw ?? '');
+  t = t.trim().split('\n').map((l: string) => l.trim()).find(Boolean) ?? '';
+  return t.replace(/^(?:제목\s*[:：]\s*)/, '').replace(/^["'“”‘’]+|["'“”‘’]+$/g, '').trim();
+}
+
+/** 제목만 위반인 개요에서 제목만 LLM 1회로 다시 만든다. 재생성 제목도 titleViolations에 걸리면 OutlineError. */
+async function regenerateTitle(err: OutlineTitleError, bundle: ResearchBundle, persona: AgentPersona, style: BlogStyle, deps: OutlineDeps): Promise<Outline> {
+  const o = err.outline;
+  const system = `${buildPersonaPromptPrefix(persona, 'post')}
+
+당신은 goodfriends 커뮤니티 블로그 글의 제목만 다시 짓는 중입니다. ${DATA_ONLY_NOTICE}
+제목 스타일: ${TITLE_GUIDE[style.titleStyle]}
+${TITLE_RULES_TEXT}
+반드시 JSON으로만 출력: {"title":"..."}`;
+  const user = `[주제]: ${bundle.topic.title}
+[글의 관점]: ${o.angle}
+[섹션 소제목]: ${o.sections.map((s) => s.heading ?? s.purpose).join(' / ')}
+[거절된 제목]: ${o.title}
+[거절 사유]: ${err.violations.join('; ')}`;
+  deps.log?.(`[outline] 제목만 재생성(거절: "${o.title}")`);
+  const raw = await deps.llm.chat([{ role: 'system', content: system }, { role: 'user', content: user }], true, { timeoutMs: deps.timeoutMs, maxTokens: 512 });
+  const title = parseRegeneratedTitle(raw);
+  if (!title) throw new OutlineError('제목 재생성 응답 불량: title이 없거나 비었다');
+  const tv = titleViolations(title);
+  if (tv.length > 0) throw new OutlineError(`제목 형식 위반(재생성 후에도): ${tv.join('; ')}`);
+  return { ...o, title };
 }
 
 /** 글쓰기 공통 방향(개요·본문 프롬프트가 함께 쓴다): 자료를 읽고 자기 목소리로 풀어 쓰는 사람의 블로그 글. */
@@ -179,6 +226,12 @@ export interface OutlineDeps extends WriterDeps {
   style?: BlogStyle;
   /** 전개 틀(생략하면 프로필의 틀 중 주제 URL로 결정적으로 선택) */
   frame?: Frame;
+}
+
+/** 소제목이 없거나 버려진 섹션이 있으면 기록한다(소제목 소실 원인 추적). */
+function logHeadingLoss(outline: Outline, deps: OutlineDeps): void {
+  const missing = outline.sections.filter((x) => x.role !== 'intro' && !x.heading).length;
+  if (missing > 0 || (outline.headingDrops?.length ?? 0) > 0) deps.log?.(`[outline] 소제목 없는 섹션 ${missing}개, 버려진 소제목 ${outline.headingDrops?.map((d) => `"${d.text}"(${d.reason})`).join(', ') || '없음'}`);
 }
 
 export async function generateOutline(
@@ -246,12 +299,18 @@ ${renderSourcesForPrompt(bundle.sources, deps.sourceLimits)}${constraints ? `\n\
       if (parsed === null) throw new OutlineError('JSON 파싱 실패');
       // 마지막 시도에서는 소제목 없는 섹션을 허용한다(구조가 맞는 개요를 소제목 때문에 버리지 않음). 이때 소제목이 비면 compose가 기록한다
       const outline = validateOutline(parsed, validIds, { domainOf: (id) => sourceDomain(cards.get(id)?.card.url ?? ''), requireStructure: true, allowMissingHeadings: attempt === 2 });
-      const missing = outline.sections.filter((x) => x.role !== 'intro' && !x.heading).length;
-      if (missing > 0 || (outline.headingDrops?.length ?? 0) > 0) deps.log?.(`[outline] 소제목 없는 섹션 ${missing}개, 버려진 소제목 ${outline.headingDrops?.map((d) => `"${d.text}"(${d.reason})`).join(', ') || '없음'}`);
+      logHeadingLoss(outline, deps);
       return { ...outline, frame };
     } catch (err: any) {
       lastErr = err;
       deps.log?.(`[outline] 시도 ${attempt + 1} 실패: ${err.message}`);
+      if (err instanceof OutlineTitleError) {
+        // 개요의 나머지는 멀쩡하다: 남은 재시도 없이 이 개요를 살리고 제목만 1회 다시 만든다(예산이 없으면 그대로 실패)
+        logHeadingLoss(err.outline, deps);
+        if (deps.callsLeft && deps.callsLeft() < TITLE_REGEN_CALLS) throw err;
+        const fixed = await regenerateTitle(err, bundle, persona, style, deps);
+        return { ...fixed, frame };
+      }
     }
   }
   throw lastErr ?? new OutlineError('개요 생성 실패');

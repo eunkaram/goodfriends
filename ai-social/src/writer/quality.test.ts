@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  TITLE_RULES_TEXT,
   AI_TELL_RULES, brokenCommandReasons, hasExperienceClaim, DEMONSTRATIVE_ARTICLE_RATIO, DEMONSTRATIVE_PARA_RATIO, REGISTER_MISMATCH_MIN, REGISTER_MISMATCH_RATIO, claimsDiffer, classifyEnding,
   coreText, countEmoji, countLaughter, findAiTells, findStyleViolations, isReportTitle, isSectionSummarySentence, isSemanticDuplicate,
   mergeSemanticDuplicates, numberTokens, sentenceAiTells, startsDangling, unitKey,
@@ -423,5 +424,25 @@ describe('제목 검사 강화·소제목 서술어 에코 (ai-social-topic-titl
     const paras = [[{ text: '구조상 확인해야 할 한계와 주의점이 있습니다.', cardIds: [] }, { text: '원격 수신이 에이전트로의 핸드오프를 보장하지 않습니다.', cardIds: ['F1'] }]];
     expect(stripHeadingEchoes(paras as any, h)).toEqual(['구조상 확인해야 할 한계와 주의점이 있습니다.']);
     expect(paras[0]).toHaveLength(1);
+  });
+});
+
+describe('제목 규칙 문구 ↔ titleViolations (ai-social-title-recover)', () => {
+  // 규칙을 추가하면 여기에 (대표 위반 제목, 프롬프트 문구에 있어야 할 키워드)를 함께 추가한다
+  const RULES: [string, string][] = [
+    ['[Local LLM] 모델 정리', '머리표'],
+    ['microsoft/Aion-1.0 이야기', 'owner/repo'],
+    ['**굵게** 제목', '마크다운'],
+    ['설치해 보니 괜찮다', '써 보니'],
+    ['Aion: 성능 분석', '보고서형'],
+    ['Aion을 소개합니다', '문장형'],
+    ['Aion에 대해 알아보자', '메타'],
+    ['Reason Network README 정리', '출처 이름'],
+    ['Aion 릴리스 노트 읽고 정리한 메모', '읽고 정리한'],
+    ['가'.repeat(81), '80자'],
+  ];
+  it.each(RULES)('위반 제목 %s → titleViolations가 거절하고 TITLE_RULES_TEXT에 "%s" 안내가 있다', (title, kw) => {
+    expect(titleViolations(title).length, title).toBeGreaterThan(0);
+    expect(TITLE_RULES_TEXT).toContain(kw);
   });
 });

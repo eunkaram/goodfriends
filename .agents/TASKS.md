@@ -31,6 +31,7 @@
 | ai-social-editor-merge | 편집자 repeat delete 거절분 → 표식 이전 병합, 끊긴 목록 예고·메타 문장 삭제, 절 안 재진술 후보 누락(조사 붙은 토큰) 수정 (Bryan 요청 2026-11-24) | 완료(3회차) | qa | .agents/qa/ai-social-editor-merge-3.md |
 | ai-social-register-title | 페르소나 말투 일관(음슴체 글의 합니다체·해라체 끝맺음), 용어 오기 표, 비절차 절의 "N단계:" 소제목, 출처 읽기형 제목 거절 (Bryan 요청 2026-11-24) | 완료(3회차) | qa | .agents/qa/ai-social-register-title-3.md |
 | ai-social-late-dedup-hapsyo | 늦은 재진술 판정 미적용·소제목 소실·메모형 제목·편집자 병합 파싱·'짚어봄' 메타 수정 + 음슴체 금지(gf-local 경어체) (Bryan 요청 2026-11-24) | 완료(3회차) | qa | .agents/qa/ai-social-late-dedup-hapsyo-3.md |
+| ai-social-title-recover | 개요 제목 위반으로 글 전체 폐기 방지(제목만 재생성) + gf-local 메모·읽기형 유도 문체 정리 (Bryan 요청 재실행 후속 2026-11-25) | 완료(3회차) | qa | .agents/qa/ai-social-title-recover-3.md |
 
 ## 작업 상세
 
@@ -123,3 +124,8 @@
   (5) "llama-server의 보안 강화 및 새로운 기능 사용법을 짚어봄." 같은 절 예고 메타(짚어봄/짚어봅니다/알아봄/살펴봄/정리함 + 앞이 명사구뿐) 기계 판정·삭제(역할 보호 유지).
   (6) 음슴체 금지: gf-local 페르소나 register를 hapsyo(합니다체)로 바꾸고, 페르소나 문체 검증에서 eumseum을 허용하지 않는다(모든 페르소나). 말투 일관 검사는 합니다체 기준으로 동작(합니다체 글에서 음슴체·해라체 끝맺음 → 합니다체로 고쳐 쓰기, 기계 변환은 명시 허용 목록만: ~함→~합니다, ~임→~입니다, ~있음→~있습니다, ~없음→~없습니다, ~됨→~됩니다 등 확실한 것만, 나머지 LLM). 페르소나 문체가 DB/시드로 복제되는지 확인하고, 데이터 변경 스크립트 실행이 필요하면 실행하지 말고 handoff에 적는다.
 - 완료: 회귀 테스트 — restateLate delete/merge가 본문에 반영, 소제목 소실 원인 회귀, 실측 제목 거절·정상 제목 통과, 병합 응답 변형 파싱, '짚어봄' 메타 삭제(내용 문장 유지), gf-local register=hapsyo·eumseum 페르소나 검증 실패, 합니다체 글의 '~함/~임' 끝맺음 교정. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-title-recover
+- 배경: 58da7fd 뒤 llama.cpp 재실행 2회 폐기 — 1회 deadline(40분, 로컬 LLM 타임아웃), 2회 `outline-failed: 제목 형식 위반: 출처 읽기형 제목`. gf-local 문체가 titleStyle=log·intro=self-define("예: 읽고 정리한 메모, 따라가 본 기록")·motive "메모해 두려고"라 모델이 계속 읽기형 메모 제목을 만든다.
+- 요구: (1) 개요 단계에서 제목만 titleViolations에 걸려 재시도가 다 실패하면 글 전체를 폐기하지 말고, 개요 나머지는 살리고 제목만 LLM 1회 재생성(위반 사유·금지 예시를 주고, 재생성 제목도 titleViolations 검사; 실패하면 그때 폐기). 다른 개요 위반은 기존대로. (2) gf-local 문체 정리: titleStyle을 메모형이 아닌 것으로(plain 또는 claim), INTRO_GUIDE self-define 예시에서 "읽고 정리한 메모·따라가 본 기록" 제거(대상 중심 규정 예시로), TITLE_GUIDE log 예시도 읽기·따라가기 행위 없는 형태로. gf-local writer.motive의 "메모해 두려고"는 유지 가능하나 제목 유도가 없게. 다른 페르소나 문체·gpters 요소는 바꾸지 않는다(필요하면 handoff 제안). (3) 개요가 소비하는 호출·시간을 handoff에 산정(재생성 +1).
+- 완료: 회귀 테스트 — 개요 제목만 위반이 남는 모킹에서 제목 재생성으로 개요 통과, 재생성도 위반이면 outline-failed, gf-local titleStyle≠log, self-define·log 안내에 '읽고 정리한'·'따라가 본' 없음. `npm test`·`npm run typecheck` 통과.
