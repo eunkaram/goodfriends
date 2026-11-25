@@ -38,7 +38,52 @@ export function titleViolations(title: string): string[] {
   if (isMetaTitle(t)) out.push('보고서·메타 제목("~를 참고하여", "~를 정리합니다", "~에 대해 알아보자" 등) 금지 — 글이 무엇을 하는지가 아니라 내용을 말하는 제목');
   const srcName = sourceNameInTitle(t);
   if (srcName) out.push(`제목에 출처 이름("${srcName}") 금지 — 주제 대상을 내세우고 출처 종류는 본문에서`);
+  if (isReadingMetaTitle(t)) out.push('출처 읽기형 제목("~ 읽고 정리한 메모/후기", "~를 읽고", "릴리스 노트 정리" 등) 금지 — 읽었다는 행위가 아니라 내용(무엇이 어떻게 달라졌나·왜 눈에 걸리나)을 말하는 제목');
   return out;
+}
+
+/**
+ * 출처를 읽은 행위를 내세운 제목: "~ 읽고 정리한 메모/정리/후기", "~를 읽고"(읽기 동사가 있는 것만 — "로컬 LLM으로 노트 정리" 같은 제목은 통과).
+ * "릴리스 노트"가 내용 대상인 제목("v1.0.0, 시맨틱 버저닝과 MoE 캐시가 바꾸는 것")은 통과한다(읽는 행위·정리 접미가 끝에 올 때만 거절).
+ * "읽다가 ~가 눈에 걸린다"는 읽다가+서술형이라 걸리지 않는다.
+ */
+const READING_META_TITLE_RES: RegExp[] = [
+  /읽고\s*(?:\S+\s+){0,2}(?:정리(?:한|해\s*본|함|했다|했음|했습니다|해\s*봤다|해\s*보았다)?|메모|후기|기록|노트|리뷰)(?:\s*(?:메모|글|후기|기록|노트))?$/,
+  /(?:를|을)\s*(?:읽고|읽어\s*보고|읽은\s*뒤)$/,
+];
+export function isReadingMetaTitle(title: string): boolean {
+  const t = title.trim().replace(/[.!?。]+$/g, '');
+  return READING_META_TITLE_RES.some((re) => re.test(t));
+}
+
+// ── 용어 오기 교정표·소제목 단계 접두 ─────────────────────────────────
+
+/** 자주 틀리는 외래어 표기의 작은 결정적 교정표(앞 표기 → 바른 표기). 오탐 없는 것만 둔다. */
+export const TERM_FIXES: [RegExp, string][] = [
+  [/버전링/g, '버저닝'], // 시맨틱 버전링 → 시맨틱 버저닝
+  [/하이퍼\s?파라메터/g, '하이퍼파라미터'],
+  [/파라메터/g, '파라미터'],
+  [/레퍼지토리|레포지터리/g, '리포지토리'],
+  [/어플리케이션/g, '애플리케이션'],
+];
+/** 교정표를 적용한다. 백틱 코드·URL은 건드리지 않는다. */
+export function fixTerms(text: string): string {
+  return text
+    .split(/(`[^`]*`|https?:\/\/\S+)/)
+    .map((part, i) => (i % 2 === 1 ? part : TERM_FIXES.reduce((acc, [re, to]) => acc.replace(re, to), part)))
+    .join('');
+}
+
+/** "N단계:" 소제목 접두. */
+export const STEP_PREFIX_RE = /^\s*\d+\s*단계\s*[:：]\s*/;
+/** 절차(설치·사용 단계)를 따라가는 섹션 역할. 그 밖 역할(개념·동작·장단점·릴리스 소개)의 소제목엔 "N단계:" 접두를 붙이지 않는다. */
+export const PROCEDURAL_ROLES = ['usage'];
+/** 절차 절이 아닌(역할이 usage가 아닌) 섹션의 "N단계:" 접두를 뗀 소제목. 해당 없거나(역할 미상 포함) 떼면 비면 null. */
+export function stepPrefixStripped(heading: string, role?: string): string | null {
+  if (!STEP_PREFIX_RE.test(heading)) return null;
+  if (!role || PROCEDURAL_ROLES.includes(role)) return null;
+  const rest = heading.replace(STEP_PREFIX_RE, '').trim();
+  return rest ? rest : null;
 }
 
 /** 문장처럼 끝나는 제목: 마침표, 또는 "~합니다/~입니다/~했습니다/~됩니다" 등 격식 서술형 종결. */

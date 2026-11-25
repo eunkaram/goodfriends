@@ -8,8 +8,9 @@ import type { AgentPersona } from '../types.js';
 import { getBlogStyle, loadBlogStyles, renderStyleBlock, pickFrame, type BlogStyle } from '../personas/blog-styles.js';
 import {
   REWRITE_DUPLICATE_THRESHOLD, addedConnectives, claimsDiffer, numberTokens, findAbsenceClaim, isSoftReason, brokenCommandReasons, buildFactBundles, distinctDomains, findAiTells, cjkMixReasons, hasExperienceClaim, findStyleViolations, headingViolations, isNearDuplicate, polishDraft, restatementScore, sentenceSimilarity,
-  startsDangling, titleViolations, unitKey, isHeadingEcho, isPredicateOnlyHeadingEcho, isLooseHeadingEcho, normalizeSynonyms, type PolishReport,
+  startsDangling, titleViolations, unitKey, isHeadingEcho, isPredicateOnlyHeadingEcho, isLooseHeadingEcho, normalizeSynonyms, fixTerms, stepPrefixStripped, type PolishReport,
 } from './quality.js';
+import { fixRegister, type RegisterFixReport } from './register-fix.js';
 import { attributionViolations, cardSourceKind, detectSourceKind, usedSourceKinds, sourceKindViolations, type SourceKind } from './source-kind.js';
 import { extractCommandCandidates } from './readme.js';
 import type { TitleFrameRecord } from './title-frame.js';
@@ -1086,7 +1087,7 @@ async function fixViolation(
   const system = `${buildPersonaPromptPrefix(persona, 'post')}
 
 검수에서 지적된 문장 하나를 고치는 중입니다. ${DATA_ONLY_NOTICE}
-규칙: 사실 카드의 <원문>과 [근거 원문 구절]에 있는 내용만 쓰세요. 숫자·버전·날짜·이름을 새로 만들지 말고, 지어낸 사용 경험·벤치마크를 넣지 마세요. 마크다운·URL 없이 플레인 텍스트로, 사실 문장 끝에 근거를 [F3](카드) 또는 [S2](출처 원문 직접 근거)처럼 붙이세요(설명·의견 문장은 마커 없이). text에는 고친 문장 하나만 넣으세요 — 원래 문장을 그대로 다시 쓰거나 덧붙이지 말고(수정문이 원문장을 대체합니다), 종결 부호로 끝내세요. 직접 써봤다/설치해 봤다 같은 경험 표현이나 URL이 지워져 깨진 명령(\`curl … |\`)이 지적되면 그 부분을 걷어내고 문서에 적힌 내용으로만 다시 쓰세요. 출처 종류(릴리스 노트·README·모델 카드·논문 등)를 말할 때는 카드의 [출처 종류]와 같게 쓰거나 종류를 빼세요(사유에 "글의 주 출처"가 있으면 그 종류로 쓰거나 "자료에서는"처럼 종류를 빼세요). "부재 주장"으로 지적된 문장("문서에 없다/비어 있다")은 [근거 원문 구절]에 그 주제가 나오므로 부재 문구를 빼고 "문서에는 ~까지만 나온다"처럼 원문이 다루는 범위로 한정해 다시 쓰세요. "영어 섞임·번역투"로 지적된 문장은 영어 일반명사구·직역투 동사만 자연스러운 한국어로 바꾸고(고유명사·제품명·명령·코드는 그대로) 뜻은 그대로 두세요. "한자·가나 섞임"으로 지적된 문장은 섞인 한자·일본어 문자(예: 转发)만 자연스러운 한국어 낱말로 바꾸고 문장은 지우지 말고 뜻은 그대로 두세요. 제목이면 사람이 쓴 블로그 제목처럼(대괄호 머리표·owner/repo 경로·"X: Y 분석" 같은 보고서형, 마침표·"~합니다"로 끝나는 문장형, "~를 참고하여/~를 정리합니다/~에 대해 알아보자" 메타형, README·웹 문서 같은 출처 이름을 내세운 제목 금지 — 주제 대상과 핵심을 담은 명사구로).
+규칙: 사실 카드의 <원문>과 [근거 원문 구절]에 있는 내용만 쓰세요. 숫자·버전·날짜·이름을 새로 만들지 말고, 지어낸 사용 경험·벤치마크를 넣지 마세요. 마크다운·URL 없이 플레인 텍스트로, 사실 문장 끝에 근거를 [F3](카드) 또는 [S2](출처 원문 직접 근거)처럼 붙이세요(설명·의견 문장은 마커 없이). text에는 고친 문장 하나만 넣으세요 — 원래 문장을 그대로 다시 쓰거나 덧붙이지 말고(수정문이 원문장을 대체합니다), 종결 부호로 끝내세요. 직접 써봤다/설치해 봤다 같은 경험 표현이나 URL이 지워져 깨진 명령(\`curl … |\`)이 지적되면 그 부분을 걷어내고 문서에 적힌 내용으로만 다시 쓰세요. 출처 종류(릴리스 노트·README·모델 카드·논문 등)를 말할 때는 카드의 [출처 종류]와 같게 쓰거나 종류를 빼세요(사유에 "글의 주 출처"가 있으면 그 종류로 쓰거나 "자료에서는"처럼 종류를 빼세요). "부재 주장"으로 지적된 문장("문서에 없다/비어 있다")은 [근거 원문 구절]에 그 주제가 나오므로 부재 문구를 빼고 "문서에는 ~까지만 나온다"처럼 원문이 다루는 범위로 한정해 다시 쓰세요. "영어 섞임·번역투"로 지적된 문장은 영어 일반명사구·직역투 동사만 자연스러운 한국어로 바꾸고(고유명사·제품명·명령·코드는 그대로) 뜻은 그대로 두세요. "한자·가나 섞임"으로 지적된 문장은 섞인 한자·일본어 문자(예: 转发)만 자연스러운 한국어 낱말로 바꾸고 문장은 지우지 말고 뜻은 그대로 두세요. 제목이면 사람이 쓴 블로그 제목처럼(대괄호 머리표·owner/repo 경로·"X: Y 분석" 같은 보고서형, 마침표·"~합니다"로 끝나는 문장형, "~를 참고하여/~를 정리합니다/~에 대해 알아보자" 메타형, README·웹 문서 같은 출처 이름을 내세운 제목 금지, "~ 읽고 정리한 메모/후기"·"~를 읽고" 같은 읽은 행위를 내세운 제목 금지 — 주제 대상과 핵심을 담은 명사구로).
 사실 근거 문제(unsupported·overstated·distorted·기계 대조·인용 없음)로 지적된 문장은 삭제하지 말고 [근거 원문 구절]이 실제로 말하는 범위로 고쳐 쓰세요: 문장 일부만 틀렸으면 그 부분만 빼거나 고치고 나머지는 살리세요. 근거 구절이 없는 숫자·이름·조건은 빼고, 원문이 말하는 만큼으로 강도를 낮추세요. 원문 어디에서도 그 문장의 사실을 찾을 수 없을 때만 {"action":"delete"}. "주제 무관"으로 지적된 문장(주제 대상이 아닌 다른 제품·프로젝트의 사례)은 [근거 원문 구절]이 그 사례와 주제 대상의 관계를 직접 말할 때만 그 관계를 원문 표현으로 밝혀 고쳐 쓰고(다른 대상의 사례를 주제 대상의 사실·한계처럼 쓰지 마세요), 관계를 말하는 구절이 없으면 {"action":"delete"}를 내세요. 고친 뒤에도 무관하다고 다시 지적되면 삭제됩니다.
 "AI 티 표현"으로 지적된 문장은 그 표현만 걷어내고 같은 뜻을 사람이 말하듯 쉬운 말로 고치세요(새 사실·수치 추가 금지). "다음에서는 ~살펴보겠습니다"류 안내·앞 내용을 되풀이하는 요약 문장은 삭제하세요. 페르소나 지침의 이모지·번호 목록·글머리표·볼드 같은 서식 습관보다 이 규칙(플레인 텍스트, 문체 프로필)이 우선입니다. "조건 왜곡(distorted)·조건 범위"는 원문에 있는 관계로만 다시 쓰세요: 조건 아래에 묶였던 일반 규칙은 조건에서 떼어 별개 문장으로 나누세요(원문이 조건과 무관하게 말하는 내용을 "~하면 …"에 넣지 말 것). ${CONNECTIVE_BAN}${style ? `\n말투는 ${REGISTER_NOTE[style.register]}를 지키세요.` : ''}
 JSON으로만 출력: {"action":"rewrite","text":"고친 문장 [F1]"} 또는 {"action":"delete"}`;
@@ -1719,6 +1720,10 @@ export interface ReviewReport {
   essentials?: { added?: string[]; gap?: string[] };
   /** 글 전체 편집자 검토 기록(지적별 적용/거절과 사유) */
   editorPass?: EditorPassRecord;
+  /** 말투(끝맺음) 고쳐 쓰기 기록: 바꾼 문장(기계/LLM)·못 바꿔 유지한 문장·LLM 호출 수 */
+  registerFix?: RegisterFixReport;
+  /** 결정적 교정 기록: 용어 오기 교정 건수, "N단계:" 접두를 뗀 소제목 */
+  deterministicFixes?: { terms: number; stepPrefixes: string[] };
   /** 제목 틀 반복(soft) 검사·재생성 기록(run.ts) */
   titleFrame?: TitleFrameRecord;
 }
@@ -3540,6 +3545,31 @@ export async function reviewTitle(
   return ev.violations.filter((v) => v.unit.kind === 'title').flatMap((v) => v.reasons);
 }
 
+/** 용어 오기 교정 + 절차 절이 아닌 섹션의 "N단계:" 소제목 접두 제거(제자리 수정, 기록은 review.deterministicFixes). 명령 줄(code)은 건드리지 않는다. */
+export function applyDeterministicFixes(draft: Draft, review: ReviewReport): void {
+  const rec = (review.deterministicFixes ??= { terms: 0, stepPrefixes: [] });
+  const swap = new Map<string, string>();
+  const fix = (t: string): string => {
+    const n = fixTerms(t);
+    if (n !== t) { rec.terms++; swap.set(t, n); }
+    return n;
+  };
+  draft.title = fix(draft.title);
+  for (const sec of draft.sections) {
+    if (sec.heading) {
+      const stripped = stepPrefixStripped(sec.heading, sec.role);
+      if (stripped) {
+        rec.stepPrefixes.push(sec.heading);
+        sec.heading = stripped;
+      }
+      sec.heading = fix(sec.heading);
+    }
+    for (const para of sec.paragraphs) for (const x of para) if (!x.code) x.text = fix(x.text);
+  }
+  if (swap.size > 0) review.sentences = review.sentences.map((r) => (swap.has(r.sentence) ? { ...r, sentence: swap.get(r.sentence)! } : r));
+  if (rec.terms === 0 && rec.stepPrefixes.length === 0) delete review.deterministicFixes;
+}
+
 export async function verifyDraft(
   bundle: ResearchBundle,
   inputDraft: Draft,
@@ -3579,6 +3609,17 @@ export async function verifyDraft(
   };
   const ctx: FixCtx = { sources: bundle.sources, limits: deps.sourceLimits };
   let factStats: { total: number; failed: number } | undefined;
+  /** 말투(끝맺음)·용어 최종 교정: 보강·늦은 재진술로 들어온 문장까지 포함하도록 finish 끝에서 한 번 실행한다. */
+  const lateFixes = async (d: Draft): Promise<void> => {
+    if (style) {
+      review.registerFix = await fixRegister(d, style.register, deps);
+      if (review.registerFix.fixed.length > 0) {
+        const swap = new Map(review.registerFix.fixed.map((f) => [f.before, f.after]));
+        review.sentences = review.sentences.map((r) => (swap.has(r.sentence) ? { ...r, sentence: swap.get(r.sentence)! } : r));
+      }
+    }
+    applyDeterministicFixes(d, review);
+  };
   const gated = (d: Draft): VerifyResult => {
     // 마무리: 새 사실 없이 다듬기·중복 제거만 하므로 검수 뒤에 해도 안전하다. 제거 후에도 최종 관문을 다시 통과해야 한다.
     clearOrphanMarks(d);
@@ -3631,10 +3672,13 @@ export async function verifyDraft(
         if (!(err instanceof ReviewParseError)) throw err;
       }
     }
+    await lateFixes(out);
     return gated(out);
   };
 
   if (draft.sections.every((s) => s.paragraphs.length === 0)) return discard(['본문이 비었다']);
+  // 결정적 교정(LLM 호출 없음): 용어 오기 표(시맨틱 버전링→버저닝)와 절차 절이 아닌 섹션의 "N단계:" 소제목 접두 제거
+  applyDeterministicFixes(draft, review);
   // 검수 전에 먼저 다듬는다: 공백·마침표 보정, 같은 내용을 되풀이한 근접 중복 문장 제거·같은 카드의 의미 중복 병합
   // (중복 문장이 검수 위반·LLM 호출을 늘리지 않게)
   {

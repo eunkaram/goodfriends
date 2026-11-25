@@ -29,7 +29,7 @@
 | ai-social-topic-title-echo | 실측(FanuZ09qTwA) 1) 주제와 무관한 출처(airepublic Pi Dash 실험) 사실이 본문·한계 절에 섞임(리뷰어가 무관하다 지적했는데 살아남음) 2) 제목이 보고서형 문장('…참고하여 …정리합니다.') 3) 소제목 에코 '구조상 확인해야 할 한계와 주의점이 있습니다.' 재발 (Bryan "1, 2, 3 이어서 고쳐" 2026-11-22) | 완료(4회차) | qa | .agents/qa/ai-social-topic-title-echo-4.md |
 | ai-social-final-editor | 실측(tRuImKk5E4c) 소제목 에코 변형('단점과 한계는 명확한 제약 사항들에서 드러납니다.'), 문단 경계 동의어 반복(리포트/보고서), 조건 변형('로그인하거나 … 실행하면'), 메타 문장('…정리합니다.'), 엉뚱한 절 배치, 제목 틀 반복 → 글 전체 편집자 검토 단계 (Bryan "계속 수정, 최대 5회" 2026-11-22) | 완료(5회차) | qa | .agents/qa/ai-social-final-editor-5.md |
 | ai-social-editor-merge | 편집자 repeat delete 거절분 → 표식 이전 병합, 끊긴 목록 예고·메타 문장 삭제, 절 안 재진술 후보 누락(조사 붙은 토큰) 수정 (Bryan 요청 2026-11-24) | 완료(3회차) | qa | .agents/qa/ai-social-editor-merge-3.md |
-| ai-social-register-title | 페르소나 말투 일관(음슴체 글의 합니다체·해라체 끝맺음), 용어 오기 표, 비절차 절의 "N단계:" 소제목, 출처 읽기형 제목 거절 (Bryan 요청 2026-11-24) | 승인 | qa | |
+| ai-social-register-title | 페르소나 말투 일관(음슴체 글의 합니다체·해라체 끝맺음), 용어 오기 표, 비절차 절의 "N단계:" 소제목, 출처 읽기형 제목 거절 (Bryan 요청 2026-11-24) | 완료(3회차) | qa | .agents/qa/ai-social-register-title-3.md |
 
 ## 작업 상세
 

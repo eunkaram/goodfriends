@@ -6,6 +6,7 @@ import { buildCardRefs, type Draft } from './write-types.js';
 import { buildReviewerPrompts, finalGate, MIN_FACT_PASS_RATIO } from './verify.js';
 import { findMarkdownResidue } from './write-types.js';
 import { makeBundle, mockLlm, persona, sys, usr } from './write-fixtures.js';
+import { DEFAULT_BLOG_STYLE } from '../personas/blog-styles.js';
 
 describe('machineCheck (기계 대조)', () => {
   const ev = ['Ollama v0.12.3 was released on November 4, 2026. It adds GPT-OSS. The download is 1,200 MB. Improves 12% on MMLU.'];
@@ -393,6 +394,24 @@ describe('verifyDraft — 블로그 품질 개선(ai-social-blog-quality)', () =
     expect(r.status).toBe('passed');
     expect(r.draft.title).toBe('Ollama 새 버전을 읽어 본 메모');
     expect(r.review.fixes[0].reasons.join()).toContain('머리표');
+  });
+  it('말투·용어·소제목 접두 결정적 교정: 음슴체 페르소나 글의 "~다"·"~습니다" 끝맺음은 LLM 없이 음슴체로(표식 불변), 소제목 용어 교정', async () => {
+    const llm = llmWith((t) => (t === good.text ? {} : { factual: false }));
+    const tell = { text: '최종 판단은 직접 확인해야 합니다.', cardIds: [] as string[] };
+    const d0 = draftOf([good, tell]);
+    d0.sections[0].heading = '버전 규칙과 시맨틱 버전링';
+    const style = { ...DEFAULT_BLOG_STYLE, register: 'eumseum' as const };
+    const r = await verifyDraft(makeBundle(), d0, persona, { llm, style });
+    expect(r.reasons).toEqual([]);
+    expect(r.status).toBe('passed');
+    const texts = r.draft.sections[0].paragraphs.flat().map((x) => x.text);
+    expect(texts).toContain(good.text); // "나왔다"는 허용 목록 밖 → LLM 경로(모킹 LLM이 응답 안 함) → 원문 유지
+    expect(texts).toContain('최종 판단은 직접 확인해야 함.');
+    expect(r.draft.sections[0].paragraphs.flat().find((x) => x.text.includes('나왔다'))?.cardIds).toEqual(['F1', 'F3']);
+    expect(r.draft.sections[0].heading).toBe('버전 규칙과 시맨틱 버저닝');
+    expect(r.review.registerFix?.fixed.length).toBe(1);
+    expect(r.review.registerFix?.kept.length).toBe(1);
+    expect(r.review.registerFix?.calls).toBe(1);
   });
   it('수정문이 원문장을 되풀이해 두 문장으로 오면 원문장 중복을 걷어낸다(revision 중복 제거)', async () => {
     const bad = { text: 'v0.13.0이 나왔다.', cardIds: ['F1', 'F3'] };
