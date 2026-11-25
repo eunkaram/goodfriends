@@ -226,7 +226,7 @@ describe('설치 절 재진술(명령 줄 앞뒤)', () => {
     const t = r.review.dedupTrace!;
     expect(t.sectionEdit!.find((x) => x.section === 2)?.status).toBe('unchanged');
     expect(t.restate).toMatchObject({ ran: true, candidates: 1 });
-    expect(t.restate!.judged![0]).toMatchObject({ earlier: A, later: B, verdict: 'delete' });
+    expect(t.restate!.judged![0]).toMatchObject({ earlier: A, later: B, verdict: 'delete', outcome: 'deleted' });
   });
 
   it('뒤 문장을 지우면 "이 과정에서…"가 앞을 잃는 경우(실측 구조): 지워질 쪽이 앞 문장이 되어 합쳐진 문장이 뒤에 남고 코딩 에이전트 설정 문장은 그대로', async () => {

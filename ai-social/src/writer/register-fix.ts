@@ -1,6 +1,6 @@
 /**
- * 말투(종결 어미) 일관성 고쳐 쓰기. 페르소나 register(음슴체 등)와 다른 체로 끝난 본문 문장을 "끝맺음만" 바꾼다.
- * 1) 음슴체 대상은 기계 변환(한글 받침 규칙, 확실한 형태만) → 2) 못 바꾼 문장은 LLM 1회(배치) → 둘 다 `endingOnlyChange` 검사를 통과해야 적용.
+ * 말투(종결 어미) 일관성 고쳐 쓰기. 페르소나 register(합니다체 등; 음슴체는 페르소나 말투로 허용하지 않음)와 다른 체로 끝난 본문 문장을 "끝맺음만" 바꾼다.
+ * 1) 합니다체 대상은 음슴체·해라체 끝맺음을 기계 변환(명시 허용 목록, 확실한 형태만) → 2) 못 바꾼 문장은 LLM 1회(배치) → 둘 다 `endingOnlyChange` 검사를 통과해야 적용.
  * 검사 실패·호출 예산 부족·응답 오류면 원문 유지(글 폐기 아님). 표식(cardIds·srcIds)은 건드리지 않는다.
  * 제외: 명령 줄(code), 질문, 인용·백틱으로 끝나는 문장.
  */
@@ -59,6 +59,63 @@ export function toEumseum(text: string): string | null {
       }
       return front + stem + to + tail;
     }
+  }
+  return null;
+}
+
+/** 합니다체로 바꿀 때 낱말 전체가 일치할 때만 쓰는 표(어간 불규칙 형태). */
+const HAPSYO_WORD_TABLE: Record<string, string> = {
+  이러함: '이렇습니다', 그러함: '그렇습니다', 같음: '같습니다', 아쉬움: '아쉽습니다', 이렇다: '이렇습니다', 그렇다: '그렇습니다', 같다: '같습니다', 아쉽다: '아쉽습니다',
+};
+/** 음슴체·해라체 → 합니다체 어미 허용 목록(길이 긴 것부터). 확실한 것만 둔다. 앞 어간은 그대로 둔다. */
+const HAPSYO_ENDING_TABLE: [string, string][] = [
+  ['하였음', '하였습니다'], ['했음', '했습니다'], ['했다', '했습니다'],
+  ['됐음', '됐습니다'], ['됐다', '됐습니다'],
+  ['겠음', '겠습니다'],
+  ['있음', '있습니다'], ['있다', '있습니다'],
+  ['없음', '없습니다'], ['없다', '없습니다'],
+  ['됨', '됩니다'], ['된다', '됩니다'],
+  ['않음', '않습니다'],
+  ['함', '합니다'], ['한다', '합니다'],
+  ['임', '입니다'], ['이다', '입니다'],
+];
+/** 마지막 어절이 "임/됨"으로 끝나지만 서술어가 아닌 명사(변환하면 비문)인 낱말. */
+const HAPSYO_NOUN_BLOCK = /(?:프레임|게임|타임|라임|에임|마임)$/;
+/**
+ * "~함"은 명사(받은편지함·메일함·서랍함)와 구분이 안 되므로 허용 방식으로만 바꾼다: 앞이 명시 허용 동작·상태 명사(지원·제공·필요 …)이거나 "해야 함"·"해야함" 꼴일 때만.
+ * 그 밖(`저장함`처럼 명사일 수 있는 것 포함)은 null → LLM 경로.
+ */
+const HAPSYO_HAM_ALLOWED_STEM = /(?:지원|제공|필요|가능|불가능|추가|사용|포함|요구|설명|의미|확인|제거|변경|권장|주의|유용|중요|필수|동작|실행|설정|적용|발생|존재|증가|감소|향상|개선|호환|지정|허용|금지|반환|유지|생성|삭제|구현|활용|대응|연결|처리|전송|도입|듯|해야)$/;
+
+/**
+ * 음슴체·해라체 문장의 끝맺음을 합니다체로 바꾼다(허용 목록: ~함→~합니다, ~임→~입니다, ~있음→~있습니다, ~없음→~없습니다, ~됨→~됩니다, ~했음→~했습니다, ~한다→~합니다 등).
+ * 목록에 없는 형태(~듯, ~봄, ~움 등 어간 판별이 필요한 것)는 null(→ LLM 경로).
+ * 예: "필요함."→"필요합니다.", "기반임."→"기반입니다.", "제공하고 있음."→"제공하고 있습니다."
+ */
+export function toHapsyo(text: string): string | null {
+  const { body, tail } = splitTail(text);
+  if (!body) return null;
+  const sp = Math.max(body.lastIndexOf(' '), body.lastIndexOf('\n'));
+  const last = body.slice(sp + 1);
+  const front = body.slice(0, sp + 1);
+  if (HAPSYO_WORD_TABLE[last]) return front + HAPSYO_WORD_TABLE[last] + tail;
+  for (const [from, to] of HAPSYO_ENDING_TABLE) {
+    if (!last.endsWith(from)) continue;
+    const stem = last.slice(0, -from.length);
+    if (from === '임' || from === '이다') {
+      if (!/[가-힣A-Za-z0-9)]$/.test(stem)) return null; // 명사 + 이다(앞 글자가 있어야 함)
+    }
+    if (from === '함') {
+      const prev = body.slice(0, sp + 1).trim().split(/\s+/).pop() ?? '';
+      const ok = stem ? HAPSYO_HAM_ALLOWED_STEM.test(stem) : /해야$/.test(prev); // "해야 함"
+      if (!ok) return null;
+    }
+    if (from === '임' || from === '됨') {
+      if (HAPSYO_NOUN_BLOCK.test(last)) return null; // 명사로 끝난 문장
+      if (!stem) return null;
+    }
+    if (from === '이다' && stem.length < 1) return null;
+    return front + stem + to + tail;
   }
   return null;
 }
@@ -184,6 +241,15 @@ export async function fixRegister(draft: Draft, register: Register, deps: Writer
   };
   const rest: RegisterTarget[] = [];
   for (const t of targets) {
+    if (register === 'hapsyo' && (t.cls === 'eumseum' || t.cls === 'da')) {
+      const conv = toHapsyo(t.text);
+      if (conv) {
+        const bad = endingOnlyChange(t.text, conv, register);
+        if (bad.length === 0) { apply(t, conv, 'machine'); continue; }
+        report.kept.push({ text: t.text, reason: `기계 변환 검사 실패: ${bad.join(', ')}` });
+        continue;
+      }
+    }
     if (register === 'eumseum' && (t.cls === 'hapsyo' || t.cls === 'da')) {
       const conv = toEumseum(t.text);
       if (conv) {

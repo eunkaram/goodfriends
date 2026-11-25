@@ -51,21 +51,21 @@ describe('writePost', () => {
 });
 
 describe('writePost: 페르소나 문체 프로필이 개요·본문·검증에 이어진다 (ai-social-human-voice)', () => {
-  const full = '=== 1 ===\n문서 첫머리에서 릴리스 노트의 v0.12.3 줄이 눈에 걸렸음. [F1]\n\n=== 2 ===\n새 방법이 MMLU에서 12% 향상됐다고 함. [F3]\n\n문서만으로는 비교 기준은 모르겠음.\n\n=== 3 ===\n일단 읽어 본 느낌은 반가운 소식인 듯.';
-  it('gf-local(음슴체) 프로필: 개요·본문 프롬프트에 같은 전개 틀이 들어가고, 글은 한 번의 본문 호출로 쓴다', async () => {
+  const full = '=== 1 ===\n문서 첫머리에서 릴리스 노트의 v0.12.3 줄이 눈에 걸렸습니다. [F1]\n\n=== 2 ===\n새 방법이 MMLU에서 12% 향상됐다고 합니다. [F3]\n\n문서만으로는 비교 기준은 모르겠습니다.\n\n=== 3 ===\n일단 읽어 본 느낌은 반가운 소식으로 보입니다.';
+  it('gf-local(합니다체) 프로필: 개요·본문 프롬프트에 같은 전개 틀이 들어가고, 글은 한 번의 본문 호출로 쓴다', async () => {
     const llm = pipelineLlm({ sectionText: full });
     const r = await writePost(makeBundle(), { ...persona, id: 'gf-local' }, { llm });
     expect(r.status).toBe('passed');
     const outlineSys = llm.calls.find((c) => sys(c.messages).includes('개요를 짜는 중'))!.messages[0].content;
     const composeCalls = llm.calls.filter((c) => !c.jsonMode && sys(c.messages).includes('한 번에 쓰는 중'));
     expect(composeCalls).toHaveLength(1);
-    expect(outlineSys).toContain('음슴체');
+    expect(outlineSys).toContain('합니다체');
     const frame = /전개 틀: ([^(\n]+형)/.exec(outlineSys)![1];
     expect(composeCalls[0].messages[0].content).toContain(`전개 틀: ${frame}`);
     expect(r.outline?.frame).toBeDefined();
   });
   it('프로필이 있는 페르소나는 말투(종결어미) 불일치가 검증에서 걸려 수정 대상이 된다', async () => {
-    const mixed = '=== 1 ===\n문서 첫머리에서 눈에 걸렸습니다. [F1]\n포트를 정합니다. [F1]\n로그가 남습니다. [F1]\n\n=== 2 ===\n새 방법이 MMLU에서 12% 향상됐다고 함. [F3]\n\n=== 3 ===\n일단 반가운 소식인 듯.';
+    const mixed = '=== 1 ===\n문서 첫머리에서 눈에 걸렸음. [F1]\n포트를 정함. [F1]\n로그가 남음. [F1]\n\n=== 2 ===\n새 방법이 MMLU에서 12% 향상됐다고 합니다. [F3]\n\n=== 3 ===\n일단 반가운 소식으로 보입니다.';
     const llm = pipelineLlm({ sectionText: mixed });
     const r = await writePost(makeBundle(), { ...persona, id: 'gf-local' }, { llm });
     expect(r.review.fixes.some((f) => f.reasons.join().includes('문체 프로필'))).toBe(true);

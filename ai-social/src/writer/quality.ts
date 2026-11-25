@@ -47,9 +47,13 @@ export function titleViolations(title: string): string[] {
  * "릴리스 노트"가 내용 대상인 제목("v1.0.0, 시맨틱 버저닝과 MoE 캐시가 바꾸는 것")은 통과한다(읽는 행위·정리 접미가 끝에 올 때만 거절).
  * "읽다가 ~가 눈에 걸린다"는 읽다가+서술형이라 걸리지 않는다.
  */
+const READING_SRC_WORD = '(?:릴리[스즈]\\s*노트|공식\\s*블로그|블로그\\s*글?|공식\\s*문서|문서|README(?:\\.md)?|기사|발표(?:문|\\s*자료)?|공지|changelog)';
+const READING_VERB = '(?:따라가\\s*본|훑어\\s*본|살펴\\s*본|읽어\\s*본|읽고\\s*정리한|보고\\s*정리한|읽은|훑은|따라간)';
 const READING_META_TITLE_RES: RegExp[] = [
   /읽고\s*(?:\S+\s+){0,2}(?:정리(?:한|해\s*본|함|했다|했음|했습니다|해\s*봤다|해\s*보았다)?|메모|후기|기록|노트|리뷰)(?:\s*(?:메모|글|후기|기록|노트))?$/,
   /(?:를|을)\s*(?:읽고|읽어\s*보고|읽은\s*뒤)$/,
+  // "릴리스 노트와 공식 블로그를 따라가 본 메모": 출처 낱말 + 읽기·따라가기류 동사 + 메모/정리/후기/기록으로 끝남(출처 낱말이 없으면 "MoE 캐시를 따라가 본 기록"은 통과)
+  new RegExp(`${READING_SRC_WORD}.*${READING_VERB}\\s*(?:메모|정리|후기|노트\\s*정리|노트|기록)$`, 'i'),
 ];
 export function isReadingMetaTitle(title: string): boolean {
   const t = title.trim().replace(/[.!?。]+$/g, '');
@@ -300,6 +304,42 @@ export function restatementScore(a: string, b: string): { overlap: number; dice:
   const overlap = inter / Math.max(1, Math.min(ta, tb));
   const dice = (2 * inter) / Math.max(1, ta + tb);
   return { overlap, dice, shared: inter, candidate: overlap >= RESTATE_MIN_OVERLAP && dice >= RESTATE_MIN_DICE };
+}
+
+/** 코드·식별자 토큰(llama_set_warmup, llama.h, --defrag-thold, ggml-org/llama.cpp): 영문 낱말이 _ . - / 로 이어진 것. 버전 번호(v1.0.0)는 제외. */
+function identifierTokens(s: string): Set<string> {
+  const out = new Set<string>();
+  for (const m of s.match(/--?[A-Za-z][A-Za-z0-9]*(?:[_.-][A-Za-z0-9]+)*|[A-Za-z][A-Za-z0-9]*(?:[_./-][A-Za-z0-9]+)+/g) ?? []) {
+    const t = m.toLowerCase();
+    if (/^v?\d+(?:\.\d+)+$/.test(t) || /^v\d/.test(t)) continue;
+    out.add(t);
+  }
+  return out;
+}
+
+/**
+ * 앵커 재진술 후보: 한 문장이 다른 문장의 세부(숫자·식별자)를 그대로 되풀이하면서 한쪽에만 버전 번호 같은 숫자가 더 붙어 claimsDiffer·2-gram 기준(0.6)에 걸리던 쌍.
+ * ("llama.h에서 llama_set_warmup, 35개의 … 함수가 … 제거됨"과 "llama.h에서 llama_set_warmup과 35개의 지원 중단된 함수가 제거되어 …") 후보로만 올리고 삭제·병합은 LLM 판정·기존 검사가 정한다.
+ * 조건: 숫자 토큰 집합이 한쪽이 다른 쪽의 부분집합이고 공통 숫자가 1개 이상, 공통 식별자 2개 이상, 2-gram 포함도 0.4 이상, 부정 표지 일치.
+ */
+export const ANCHOR_RESTATE_MIN_OVERLAP = 0.4;
+export function anchoredRestatement(a: string, b: string): { candidate: boolean; overlap: number; shared: number } {
+  const sc = restatementScore(a, b);
+  const no = { candidate: false, overlap: sc.overlap, shared: sc.shared };
+  if (sc.overlap < ANCHOR_RESTATE_MIN_OVERLAP) return no;
+  const na = new Set(numberTokens(a));
+  const nb = new Set(numberTokens(b));
+  const common = [...na].filter((x) => nb.has(x));
+  if (common.length === 0) return no;
+  const sub = (x: Set<string>, y: Set<string>) => [...x].every((v) => y.has(v));
+  if (!sub(na, nb) && !sub(nb, na)) return no;
+  const ia = identifierTokens(a);
+  const ib = identifierTokens(b);
+  if ([...ia].filter((x) => ib.has(x)).length < 2) return no;
+  // "더 이상 사용되지 않는(deprecated)"은 부정 주장이 아니라 상태 이름이라 부정 표지에서 뺀다
+  const noDeprecated = (x: string) => x.replace(/(?:더\s*이상\s*)?사용되지\s*않는/g, '비권장');
+  if (possibilityOpposed(a, b) || hasNegation(noDeprecated(a)) !== hasNegation(noDeprecated(b))) return no;
+  return { candidate: true, overlap: sc.overlap, shared: sc.shared };
 }
 
 /** 두 카드 quote가 같은 원문 문장에서 나온 것으로 볼 유사도(바이그램 Dice). */

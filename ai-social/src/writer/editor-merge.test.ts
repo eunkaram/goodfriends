@@ -389,3 +389,55 @@ describe('회차 3 보강', () => {
     expect(stripDanglingListLeads(d3)).toEqual([LEAD]);
   });
 });
+
+describe('ai-social-late-dedup-hapsyo (4): 병합 응답 형식이 달라도 읽는다', () => {
+  const issue = (d: Draft) => JSON.stringify({ issues: [{ kind: 'repeat', sentence: num(d, MOE_A), action: 'delete', overlaps: [num(d, MOE_B)] }] });
+  it('코드펜스·따옴표·번호가 붙은 병합 응답도 한 문장으로 읽어 적용', async () => {
+    for (const wrap of [(t: string) => '```\n' + t + '\n```', (t: string) => `"${t}"`, (t: string) => `1. ${t}`]) {
+      const d = fixture();
+      const l = llm({ editor: () => issue(d), merge: () => JSON.stringify({ action: 'rewrite', text: wrap(`${MOE_MERGED} [F1][F2]`) }) });
+      const { draft, review } = await run(d, l);
+      expect(texts(draft, 1), wrap('x')).toEqual(['FP8 KV 캐시 지원이 추가됨.', MOE_MERGED]);
+      expect(review.editorPass!.issues[0].status).toBe('applied');
+    }
+  });
+  it('JSON 없이 평문(따옴표·표식 포함)으로 답해도 읽는다', async () => {
+    const d = fixture();
+    const l = llm({ editor: () => issue(d), merge: () => `"${MOE_MERGED} [F1][F2]"` });
+    const { draft } = await run(d, l);
+    expect(texts(draft, 1)).toEqual(['FP8 KV 캐시 지원이 추가됨.', MOE_MERGED]);
+  });
+  it('두 문장으로 답하면 첫 문장이 표식 합집합을 가질 때 첫 문장을 채택(재요청 없음, 병합 호출 1회)', async () => {
+    const d = fixture();
+    const l = llm({ editor: () => issue(d), merge: mergeReply(`${MOE_MERGED} [F1][F2] 전문가는 GPU 메모리에 유지됨. [F2]`) });
+    const { draft, review } = await run(d, l);
+    expect(texts(draft, 1)).toEqual(['FP8 KV 캐시 지원이 추가됨.', MOE_MERGED]);
+    expect(review.editorPass!.mergeCalls).toBe(1);
+  });
+  it('두 문장으로 답했는데 첫 문장에 표식이 모자라면 한 문장으로 1회 재요청하고, 재요청 응답으로 적용', async () => {
+    const d = fixture();
+    let n = 0;
+    const l = llm({ editor: () => issue(d), merge: () => (n++ === 0 ? JSON.stringify({ action: 'rewrite', text: `${MOE_MERGED} [F1] 자주 쓰는 전문가는 GPU 메모리에 둠. [F2]` }) : JSON.stringify({ action: 'rewrite', text: `${MOE_MERGED} [F1][F2]` })) });
+    const { draft, review } = await run(d, l);
+    expect(texts(draft, 1)).toEqual(['FP8 KV 캐시 지원이 추가됨.', MOE_MERGED]);
+    expect(review.editorPass!.mergeCalls).toBe(2);
+    expect(l.calls.filter((c) => sys(c.messages).includes('병합하는 중'))).toHaveLength(2);
+    expect(l.calls.filter((c) => sys(c.messages).includes('병합하는 중'))[1].messages[1].content).toContain('[재요청]');
+  });
+  it('재요청에도 두 문장이면 거절하고 원 상태 유지(호출은 병합 2회로 끝)', async () => {
+    const d = fixture();
+    const l = llm({ editor: () => issue(d), merge: mergeReply(`${MOE_MERGED} [F1] 자주 쓰는 전문가는 GPU 메모리에 둠. [F2]`) });
+    const { draft, review } = await run(d, l);
+    expect(texts(draft, 1)).toEqual(['FP8 KV 캐시 지원이 추가됨.', MOE_A, MOE_B]);
+    expect(review.editorPass!.issues[0].status).toBe('rejected');
+    expect(review.editorPass!.issues[0].reason).toContain('한 문장으로 읽지 못함');
+    expect(review.editorPass!.mergeCalls).toBe(2);
+  });
+  it('호출 예산이 모자라면 재요청하지 않는다', async () => {
+    const d = fixture();
+    let left = 100;
+    const l = llm({ editor: () => issue(d), merge: () => { left = 2; return JSON.stringify({ action: 'rewrite', text: `${MOE_MERGED} [F1] 자주 쓰는 전문가는 GPU 메모리에 둠. [F2]` }); } });
+    const { review } = await run(d, l, { callsLeft: () => left });
+    expect(review.editorPass!.mergeCalls).toBe(1);
+  });
+});

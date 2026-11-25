@@ -38,8 +38,8 @@ const GOOD_OUTLINE = {
   lengthHint: 'short',
   sections: [
     { role: 'intro', size: 'short', purpose: '왜 읽었나', factIds: ['F1', 'F2'] },
-    { role: 'tradeoff', size: 'long', purpose: '걸리는 점', factIds: ['F3'] },
-    { role: 'opinion', size: 'short', purpose: '내 생각', factIds: ['F1', 'F3'] },
+    { heading: '걸리는 점은 이 정도', role: 'tradeoff', size: 'long', purpose: '걸리는 점', factIds: ['F3'] },
+    { heading: '읽고 난 내 생각', role: 'opinion', size: 'short', purpose: '내 생각', factIds: ['F1', 'F3'] },
   ],
 };
 
@@ -125,7 +125,7 @@ describe('개요 품질 규칙 (ai-social-blog-quality)', () => {
 
 describe('개요 재설계: 블로그 구조·길이 불균형·페르소나 문체 (ai-social-human-voice)', () => {
   const ids4 = new Set(['F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8']);
-  const sec = (role: string, size: string, a: string, b: string) => ({ role, size, purpose: role, factIds: [a, b] });
+  const sec = (role: string, size: string, a: string, b: string) => ({ ...(role === 'intro' ? {} : { heading: `${role} 소제목` }), role, size, purpose: role, factIds: [a, b] });
   const base = [sec('intro', 'short', 'F1', 'F2'), sec('how', 'long', 'F3', 'F4'), sec('tradeoff', 'long', 'F5', 'F6'), sec('opinion', 'short', 'F7', 'F8')];
 
   it('구조: 첫 섹션 intro·tradeoff·opinion(마지막) 필수', () => {

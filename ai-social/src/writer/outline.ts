@@ -32,8 +32,13 @@ export interface OutlineSection {
 
 export type SectionSize = 'long' | 'short';
 
+/** 개요 검증에서 버려진 소제목과 이유(소제목이 글에서 사라진 원인 추적용). */
+export interface HeadingDrop { text: string; reason: string }
+
 export interface Outline {
   title: string;
+  /** 개요 검증(validateOutline)에서 버려진 소제목 기록 */
+  headingDrops?: HeadingDrop[];
   angle: string;
   sections: OutlineSection[];
   lengthHint: LengthHint;
@@ -65,11 +70,17 @@ export interface OutlineValidationOpts {
    * opinion은 마지막, 섹션이 4개 이상이면 long·short가 섞여야 한다(길이가 고르면 보고서 리듬이 된다).
    */
   requireStructure?: boolean;
+  /** true면 도입(intro) 외 섹션에 소제목이 없어도 통과시킨다(재시도 끝에 마지막 시도에서만 — 기본은 소제목 없는 섹션을 구조 위반으로 거절) */
+  allowMissingHeadings?: boolean;
 }
 
 /** 블로그 구조 위반 사유(비면 통과). */
-export function structureViolations(sections: OutlineSection[]): string[] {
+export function structureViolations(sections: OutlineSection[], opts: { requireHeadings?: boolean } = {}): string[] {
   const out: string[] = [];
+  if (opts.requireHeadings) {
+    const bare = sections.map((s, i) => ({ s, n: i + 1 })).filter((x) => x.s.role !== 'intro' && !x.s.heading).map((x) => x.n);
+    if (bare.length > 0) out.push(`도입(intro) 외 모든 섹션에 heading(소제목)이 있어야 한다(없는 섹션: ${bare.join(', ')}번 — 소제목은 그 섹션의 구체적인 내용을 말하는 평문 한 줄, "N단계:" 접두 없이)`);
+  }
   if (sections[0]?.role !== 'intro') out.push('첫 섹션의 role은 intro(왜 이 글을 쓰나: 계기·의문)여야 한다');
   if (!sections.some((s) => s.role === 'tradeoff')) out.push('장단점·한계·걸리는 점 섹션(role: tradeoff)이 필요하다');
   const last = sections[sections.length - 1];
@@ -96,6 +107,7 @@ export function validateOutline(raw: unknown, validIds: Set<string>, opts: Outli
   if (!Array.isArray(o.sections)) throw new OutlineError('개요에 sections 배열이 없다');
 
   const all: OutlineSection[] = [];
+  const headingDrops: HeadingDrop[] = [];
   const claimed = new Set<string>(); // 이미 앞 섹션에 배정된 카드(같은 사실을 섹션마다 되풀이하지 않게)
   for (const s of o.sections) {
     if (!s || typeof s !== 'object') continue;
@@ -117,7 +129,10 @@ export function validateOutline(raw: unknown, validIds: Set<string>, opts: Outli
     const purpose = typeof s.purpose === 'string' ? s.purpose.trim() : '';
     let heading = typeof s.heading === 'string' && s.heading.trim() ? s.heading.trim() : undefined;
     if (heading) heading = stepPrefixStripped(heading, role) ?? heading; // 절차 절(usage)이 아닌 섹션의 "N단계:" 접두는 뗀다
-    if (heading && headingViolations(heading).length > 0) heading = undefined; // 문서식·틀 이름 소제목은 버리고 본문 흐름으로 잇는다
+    if (heading) {
+      const hv = headingViolations(heading);
+      if (hv.length > 0) { headingDrops.push({ text: heading, reason: hv.join('; ') }); heading = undefined; } // 문서식·틀 이름 소제목은 버리고 본문 흐름으로 잇는다
+    }
     if (role === 'intro') heading = undefined; // 도입은 소제목 없이 시작한다(역할 설명이 소제목으로 복사되는 것 방지)
     all.push({ ...(heading ? { heading } : {}), ...(role ? { role } : {}), ...(size ? { size } : {}), purpose: purpose || heading || '', factIds: ids });
   }
@@ -136,14 +151,14 @@ export function validateOutline(raw: unknown, validIds: Set<string>, opts: Outli
   }
 
   if (opts.requireStructure) {
-    const sv = structureViolations(sections);
-    if (sv.length > 0) throw new OutlineError(`블로그 구조 위반: ${sv.join('; ')}`);
+    const sv = structureViolations(sections, { requireHeadings: !opts.allowMissingHeadings });
+    if (sv.length > 0) throw new OutlineError(`블로그 구조 위반: ${sv.join('; ')}${headingDrops.length > 0 ? ` (버려진 소제목: ${headingDrops.map((d) => `"${d.text}" — ${d.reason}`).join(' / ')})` : ''}`);
   }
 
   const lengthHint: LengthHint = LENGTH_HINTS.includes(o.lengthHint)
     ? o.lengthHint
     : sections.length <= 1 ? 'short' : sections.length <= 3 ? 'medium' : 'long';
-  return { title, angle: typeof o.angle === 'string' ? o.angle.trim() : '', sections, lengthHint };
+  return { title, angle: typeof o.angle === 'string' ? o.angle.trim() : '', sections, lengthHint, ...(headingDrops.length > 0 ? { headingDrops } : {}) };
 }
 
 /** 글쓰기 공통 방향(개요·본문 프롬프트가 함께 쓴다): 자료를 읽고 자기 목소리로 풀어 쓰는 사람의 블로그 글. */
@@ -197,12 +212,12 @@ ${AI_TELL_BAN_TEXT}
 - 카드는 한 섹션에만 배정하세요(같은 카드를 여러 섹션에 반복 배정하면 글이 같은 말을 되풀이합니다. 정리 의견 섹션만 예외).
 - 서로 다른 출처(웹사이트)의 카드를 2곳 이상 섹션에 배정하세요. 출처끼리 비교·보완되는 부분은 장단점·한계 섹션에 활용하세요.
 - 분량 상한은 없습니다. 카드가 풍부하면 섹션을 충분히(예: 5~7개) 두고, 단순하면 짧게(최소 3개: 도입·장단점·의견) 하세요. 억지로 늘리지 마세요.
-- title: 위 "제목" 스타일의 사람이 쓴 블로그 제목(낚시·과장 금지). "[Local LLM]" 같은 대괄호 머리표, "owner/repo" 같은 저장소 경로 표기, 마크다운 기호, "X: Y 분석"·"~ 개요" 같은 보고서형 제목, "~합니다/~입니다"로 끝나거나 마침표가 붙은 문장형 제목, "~를 참고하여/~를 정리합니다/~에 대해 알아보자" 같은 메타 제목, README·관련 웹 문서처럼 출처 이름을 내세운 제목, "~ 읽고 정리한 메모/후기"·"~를 읽고"·"릴리스 노트 정리"처럼 읽은 행위를 내세운 제목(내용·관점을 말하는 제목으로), "설치해 보니/써 보니/돌려 보니"처럼 직접 해 봤다는 뜻의 제목은 쓰지 마세요(자료를 읽은 입장).
-- heading은 위 "소제목" 스타일을 따르는 짧은 평문 한 줄("N단계:" 접두는 설치·사용 절차를 따라가는 usage 섹션에만 — 릴리스 소개·개념·동작 방식·장단점 섹션에는 붙이지 마세요. 번호 매김 "1." 금지, 마크다운 기호 금지, "모델 개요 및 라이선스" 같은 문서식 제목 금지). 꼭 필요 없는 섹션(짧은 도입·부수)은 생략해도 됩니다. 도입(intro) 섹션은 heading을 쓰지 않습니다(소제목 없음). 역할 이름·틀 이름(도입·왜 이 글을 쓰나·들어가며·서론·마치며·결론·정리·요약 등)을 소제목으로 쓰지 마세요: 소제목은 그 섹션의 구체적인 내용을 말하는 문구여야 합니다.
+- title: 위 "제목" 스타일의 사람이 쓴 블로그 제목(낚시·과장 금지). "[Local LLM]" 같은 대괄호 머리표, "owner/repo" 같은 저장소 경로 표기, 마크다운 기호, "X: Y 분석"·"~ 개요" 같은 보고서형 제목, "~합니다/~입니다"로 끝나거나 마침표가 붙은 문장형 제목, "~를 참고하여/~를 정리합니다/~에 대해 알아보자" 같은 메타 제목, README·관련 웹 문서처럼 출처 이름을 내세운 제목, "~ 읽고 정리한 메모/후기"·"~를 읽고"·"릴리스 노트 정리"·"릴리스 노트와 공식 블로그를 따라가 본 메모"처럼 출처를 읽은·따라간 행위를 내세운 제목(내용·관점을 말하는 제목으로), "설치해 보니/써 보니/돌려 보니"처럼 직접 해 봤다는 뜻의 제목은 쓰지 마세요(자료를 읽은 입장).
+- heading은 위 "소제목" 스타일을 따르는 짧은 평문 한 줄("N단계:" 접두는 설치·사용 절차를 따라가는 usage 섹션에만 — 릴리스 소개·개념·동작 방식·장단점 섹션에는 붙이지 마세요. 번호 매김 "1." 금지, 마크다운 기호 금지, "모델 개요 및 라이선스" 같은 문서식 제목 금지). 도입(intro) 섹션만 heading을 쓰지 않고(소제목 없음), 나머지 모든 섹션(짧은 부수 섹션 포함)은 heading을 반드시 씁니다(생략 금지 — 글에 소제목이 하나도 없으면 안 됩니다). 역할 이름·틀 이름(도입·왜 이 글을 쓰나·들어가며·서론·마치며·결론·정리·요약 등)을 소제목으로 쓰지 마세요: 소제목은 그 섹션의 구체적인 내용을 말하는 문구여야 합니다.
 - purpose에는 그 섹션에서 말할 것과 앞 섹션과의 연결 고리(질문이나 짧은 한마디 수준)를 적으세요.
 - lengthHint는 "short"(1~2문단), "medium", "long" 중 하나.
 - 반드시 JSON으로만 출력:
-{"title":"...","angle":"이 글의 관점 한 문장","sections":[{"heading":"(선택)","role":"intro","size":"short","purpose":"이 섹션에서 전달할 것","factIds":["F1","F2"]}],"lengthHint":"long"}`;
+{"title":"...","angle":"이 글의 관점 한 문장","sections":[{"heading":"(intro 외 필수 · intro는 생략)","role":"intro","size":"short","purpose":"이 섹션에서 전달할 것","factIds":["F1","F2"]}],"lengthHint":"long"}`;
 
   const constraints = renderConstraintBlock(bundle.sources);
   const user = `[카테고리]: ${bundle.category}
@@ -229,7 +244,10 @@ ${renderSourcesForPrompt(bundle.sources, deps.sourceLimits)}${constraints ? `\n\
     const parsed = parseJsonLoose(raw);
     try {
       if (parsed === null) throw new OutlineError('JSON 파싱 실패');
-      const outline = validateOutline(parsed, validIds, { domainOf: (id) => sourceDomain(cards.get(id)?.card.url ?? ''), requireStructure: true });
+      // 마지막 시도에서는 소제목 없는 섹션을 허용한다(구조가 맞는 개요를 소제목 때문에 버리지 않음). 이때 소제목이 비면 compose가 기록한다
+      const outline = validateOutline(parsed, validIds, { domainOf: (id) => sourceDomain(cards.get(id)?.card.url ?? ''), requireStructure: true, allowMissingHeadings: attempt === 2 });
+      const missing = outline.sections.filter((x) => x.role !== 'intro' && !x.heading).length;
+      if (missing > 0 || (outline.headingDrops?.length ?? 0) > 0) deps.log?.(`[outline] 소제목 없는 섹션 ${missing}개, 버려진 소제목 ${outline.headingDrops?.map((d) => `"${d.text}"(${d.reason})`).join(', ') || '없음'}`);
       return { ...outline, frame };
     } catch (err: any) {
       lastErr = err;

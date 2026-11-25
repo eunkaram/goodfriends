@@ -163,7 +163,10 @@ export async function composeDraft(
         continue;
       }
       let heading = sec.heading ? cleanMarkdownLine(sec.heading) || undefined : undefined;
-      if (sec.role === 'intro' || (heading && headingViolations(heading).length > 0)) heading = undefined; // 도입은 소제목 없이, 역할·틀 이름 소제목은 버린다
+      if (sec.role === 'intro' || (heading && headingViolations(heading).length > 0)) {
+        if (heading && sec.role !== 'intro') deps.log?.(`[compose] 섹션 ${i + 1}: 소제목 "${heading}" 버림 — ${headingViolations(heading).join('; ')}`);
+        heading = undefined; // 도입은 소제목 없이, 역할·틀 이름 소제목은 버린다
+      }
       sections.push({ ...(heading ? { heading } : {}), ...(sec.role ? { role: sec.role } : {}), factIds: sec.factIds, paragraphs });
     }
     if (missing.length === 0) return { title: outline.title, sections };

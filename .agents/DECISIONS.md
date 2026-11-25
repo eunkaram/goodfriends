@@ -59,3 +59,8 @@
 - 2026-11-24 ai-social-register-title: 1회차 FAIL(보통 #1 음슴체 기계 변환이 '명사+다'를 비낱말로 — 문젬/필숨) → 2회차, 낮음 #2~#6 함께.
 - 2026-11-24 ai-social-register-title: 2회차 FAIL(보통 #1 받침 없는 동사+다를 명사로 단정 — 다루임/보임, 낮음 ㄷ·ㅅ불규칙·줍니다) → 마지막 3회차: 기계 변환을 명시 허용 목록(어절 단위)으로 한정, 그 외는 LLM.
 - 2026-11-24 ai-social-register-title: 3회차 PASS(한도 도달). 남은 낮음 4(머리 주석, LLM 경로 40문장 한도, 표식 불변 테스트, 프롬프트가 검사보다 엄격) — 동작 영향 없거나 원문 유지 방향이라 수용.
+- 2026-11-24 ai-social-late-dedup-hapsyo: Bryan "모두 고쳐 반복수정, 최대 3회 음슴체 사용금지. 경어체가 나아" — 8NGnRIfPlL8 결함 5건 + 음슴체 금지(합니다체). START=57c80a9
+- 2026-11-25 ai-social-late-dedup-hapsyo: 다른 세션(goodfriends-51)의 gpters 문체 변경(blog-styles.*·gpters-style.test.ts)이 같은 파일에 섞임 — Bryan 결정 '함께 QA·커밋'.
+- 2026-11-25 ai-social-late-dedup-hapsyo: 1회차 FAIL(보통 #1 병합 2문장 응답에서 표식 없으면 둘째 문장 조용히 버림) → 2회차, 낮음 #2·#3 함께.
+- 2026-11-25 ai-social-late-dedup-hapsyo: 2회차 PASS. 마지막 3회차로 낮음 #1(~함 기계 변환 명사 오변환 — 받은편지함)·#2(병합문=기존 비대상 문장 동일 텍스트 경계) 수정.
+- 2026-11-25 ai-social-late-dedup-hapsyo: 3회차 PASS(한도 도달). 남은 낮음 3(~임 명사 모임·아님 오변환, 병합 기록 귀속 경계, gf-local 프롬프트 공통 예시 해요체) 수용. gpters 문체 변경(다른 세션) 함께 커밋.

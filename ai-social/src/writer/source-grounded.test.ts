@@ -444,8 +444,8 @@ describe('프롬프트: 출처 원문 전체를 넣되 구분자로 감싼다', 
       expect(usr(m)).toContain('Only team members can connect');
       return JSON.stringify({ title: 'Reason Network를 읽다가', angle: 'a', lengthHint: 'long', sections: [
         { role: 'intro', size: 'short', purpose: 'p', factIds: ['F1', 'F3'] },
-        { role: 'tradeoff', size: 'long', purpose: 'p', factIds: ['F2'] },
-        { role: 'opinion', size: 'short', purpose: 'p', factIds: ['F2'] },
+        { heading: '걸리는 점', role: 'tradeoff', size: 'long', purpose: 'p', factIds: ['F2'] },
+        { heading: '내 생각', role: 'opinion', size: 'short', purpose: 'p', factIds: ['F2'] },
       ] });
     });
     await generateOutline(bundle(), persona, { llm });
@@ -1327,7 +1327,59 @@ describe('ai-social-editor-merge: 보강 문장 재진술·사전 필터 2-gram 
     const late = r.review.dedupTrace!.restateLate!;
     expect(late.candidates).toBeGreaterThanOrEqual(1);
     expect(late.judged?.some((x) => x.earlier === FACT_ONLY && x.later === RESTATE)).toBe(true);
+    expect(late.judged?.every((x) => x.outcome !== undefined)).toBe(true); // 판정이 본문에 반영됐는지(deleted·merged·reverted·…)가 쌍마다 기록된다
     expect(judged).toBeGreaterThanOrEqual(1);
+  });
+
+  const flatText = (d: Draft) => d.sections.flatMap((x) => x.paragraphs.flat().map((y) => y.text));
+  const lateJudge = (action: string) => (m: any) => JSON.stringify({ results: [...usr(m).matchAll(/^(\d+)\.\nA: /gm)].map((l) => ({ id: Number(l[1]), action })) });
+  it('restateLate: merge 판정이 본문에 반영된다(병합문 1개만 남고 보강 문장은 사라짐)', async () => {
+    const merged = '설치는 터미널에서 한 줄이면 충분하다는 점이 눈에 띈다고 합니다.';
+    const t2 = { ...table, [merged]: { quote: 'Setup takes one line in a terminal.', sourceId: 'S2' } };
+    const llm = llmWith({ table: t2, reinforcer: () => `${RESTATE} 제 생각에는 직접 확인해 봐야 합니다.`, voiceDup: lateJudge('merge'), merger: () => JSON.stringify({ action: 'rewrite', text: `${merged} [S2]` }) });
+    const r = await run(base(), llm);
+    expect(r.status).toBe('passed');
+    const late = r.review.dedupTrace!.restateLate!;
+    const j = late.judged!.find((x) => x.later === RESTATE)!;
+    expect(j.outcome).toBe('merged');
+    const out = flatText(r.draft);
+    expect(out).toContain(merged);
+    expect(out).not.toContain(RESTATE);
+    expect(out).not.toContain(FACT_ONLY);
+  });
+  it('restateLate: delete 판정도 본문에 반영된다(보강 문장이 사라지고 앞 문장은 유지)', async () => {
+    const merged = FACT_ONLY;
+    const llm = llmWith({ table, reinforcer: () => `${RESTATE} 제 생각에는 직접 확인해 봐야 합니다.`, voiceDup: lateJudge('delete'), merger: () => JSON.stringify({ action: 'rewrite', text: `${merged} [S2]` }) });
+    const r = await run(base(), llm);
+    const j = r.review.dedupTrace!.restateLate!.judged!.find((x) => x.later === RESTATE)!;
+    expect(j.verdict).toBe('delete');
+    expect(['deleted', 'merged']).toContain(j.outcome);
+    const out = flatText(r.draft);
+    expect(out).not.toContain(RESTATE);
+    expect(out).toContain(FACT_ONLY);
+  });
+  it('restateLate: 병합문이 기존 문장과 같은 텍스트여도 병합문 자체의 위반이면 되돌린다(기존 문장 제외 규칙은 병합 대상에 적용 안 됨)', async () => {
+    // 병합문 = 앞 문장(FACT_ONLY) 그대로인데 재평가에서 distorted → 병합 대상이므로 위반이 되돌림 사유
+    let afterMerge = false;
+    const t2 = { ...table };
+    const llm = llmWith({
+      table: t2, reinforcer: () => `${RESTATE} 제 생각에는 직접 확인해 봐야 합니다.`, voiceDup: lateJudge('merge'),
+      merger: () => { afterMerge = true; return JSON.stringify({ action: 'rewrite', text: `${FACT_ONLY} [S2]` }); },
+    });
+    const orig = llm.chat.bind(llm);
+    (llm as any).chat = async (m: any, ...rest: any[]) => {
+      const raw = await orig(m, ...rest);
+      if (afterMerge && sys(m).includes('팩트체크 리뷰어')) {
+        const body = JSON.parse(raw);
+        for (const rv of body.reviews) if (rv.sentence === FACT_ONLY) { rv.verdict = 'distorted'; rv.note = '병합문 위반'; }
+        return JSON.stringify(body);
+      }
+      return raw;
+    };
+    const r = await run(base(), llm as any);
+    const j = r.review.dedupTrace!.restateLate!.judged!.find((x) => x.later === RESTATE)!;
+    expect(j.outcome).toBe('reverted');
+    expect(j.why).toContain('병합문 위반'.slice(0, 0) + 'distorted');
   });
 
   it('보강으로 늘어난 문장이 없으면(보강 없음) restateLate는 기록하지 않는다', async () => {

@@ -38,7 +38,7 @@ describe('블로그 문체 프로필 10명 (content/blog-styles.json)', () => {
   }
   it('말투·이모지·ㅋㅋ가 기존 페르소나 systemPrompt와 어긋나지 않는다(허용하면 프로필도 허용, 금지하면 0)', () => {
     const expectedRegister: Record<string, string> = {
-      'gf-qna': 'hapsyo', 'gf-idea': 'haeyo', 'gf-free': 'haeyo', 'gf-frontier': 'hapsyo', 'gf-local': 'eumseum',
+      'gf-qna': 'hapsyo', 'gf-idea': 'haeyo', 'gf-free': 'haeyo', 'gf-frontier': 'hapsyo', 'gf-local': 'hapsyo',
       'gf-agents': 'hapsyo', 'gf-aiservice': 'haeyo', 'gf-coding': 'hapsyo', 'gf-automation': 'haeyo', 'gf-creative': 'haeyo',
     };
     for (const a of agents) {
@@ -49,7 +49,10 @@ describe('블로그 문체 프로필 10명 (content/blog-styles.json)', () => {
       if (d.emoji === true) expect(st.emoji, `${a.id} 이모지(허용)`).not.toBe('none');
       if (d.laughter === false) expect(st.laughter, `${a.id} ㅋㅋ(금지)`).toBe('none');
       if (d.laughter === true) expect(st.laughter, `${a.id} ㅋㅋ(허용)`).not.toBe('none');
-      if (/음슴체/.test(a.tone)) expect(st.register).toBe('eumseum');
+      expect(a.tone, `${a.id} 음슴체 금지`).not.toMatch(/음슴체/);
+      expect(st.register, `${a.id} 음슴체 금지`).not.toBe('eumseum');
+      if (a.id === 'gf-local') expect(a.systemPrompt).not.toMatch(/음슴체다/);
+      if (/합니다체/.test(a.tone)) expect(st.register).toBe('hapsyo');
       if (/해요체/.test(a.tone)) expect(st.register).toBe('haeyo');
       if (/백틱/.test(a.systemPrompt)) expect(st.inlineCode, `${a.id} 백틱`).toBe(true);
     }
@@ -97,6 +100,8 @@ describe('validateBlogStyle', () => {
   it('기본 문체는 유효하고, 필드가 틀리면 사유를 돌려준다', () => {
     expect(validateBlogStyle(ok)).toEqual([]);
     expect(validateBlogStyle({ ...ok, register: 'x' })).toContain('register');
+    expect(validateBlogStyle({ ...ok, register: 'eumseum' })).toContain('register'); // 음슴체는 어떤 페르소나에도 허용하지 않는다
+    for (const r of ['hapsyo', 'haeyo', 'da']) expect(validateBlogStyle({ ...ok, register: r })).toEqual([]);
     expect(validateBlogStyle({ ...ok, tics: ['하나'] })).toContain('tics(2~3개)');
     expect(validateBlogStyle({ ...ok, frames: ['review'] })).toContain('frames(서로 다른 2개 이상)');
     expect(validateBlogStyle({ ...ok, frames: ['review', 'review'] })).toContain('frames(서로 다른 2개 이상)');
@@ -115,7 +120,7 @@ describe('validateBlogStyle', () => {
 describe('getBlogStyle / pickFrame / renderStyleBlock', () => {
   it('없는 페르소나는 기본 문체, 있으면 프로필', () => {
     expect(getBlogStyle('zzz')).toEqual(DEFAULT_BLOG_STYLE);
-    expect(getBlogStyle('gf-local').register).toBe('eumseum');
+    expect(getBlogStyle('gf-local').register).toBe('hapsyo'); // 음슴체 금지(2026-11)
   });
   it('pickFrame은 같은 seed면 같은 틀, 프로필의 틀 안에서만 고르고, avoid를 피한다', () => {
     const st = getBlogStyle('gf-free');
@@ -132,7 +137,8 @@ describe('getBlogStyle / pickFrame / renderStyleBlock', () => {
   });
   it('종결 어미 금지 목록이 말투별로 프롬프트에 들어간다(다른 말투로 새지 않게)', () => {
     expect(renderStyleBlock(getBlogStyle('gf-free'), 'practice')).toContain('"~합니다/~입니다/~됩니다/~습니다"');
-    expect(renderStyleBlock(getBlogStyle('gf-local'), 'steps')).toContain('~함/~임/~듯/~됨 같은 음슴체');
+    expect(renderStyleBlock(getBlogStyle('gf-local'), 'steps')).toContain('"~함/~임"으로 끝내지 마세요');
+    expect(renderStyleBlock(getBlogStyle('gf-local'), 'steps')).toContain('[말투 우선순위]'); // 페르소나 지침(DB 사본)에 음슴체가 남아 있어도 종결 말투가 우선
     expect(renderStyleBlock(getBlogStyle('gf-agents'), 'review')).toContain('"~해요/~이에요/~거든요/~더라고요/~네요"');
   });
 });
