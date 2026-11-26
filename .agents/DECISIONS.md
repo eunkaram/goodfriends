@@ -109,3 +109,6 @@
 - 2026-11-26 ai-social-fix-dup: 1회차 FAIL — 높음 #1(병합 거절 대안 drop이 applyDupCandidates 게이트에 막혀 미적용)·#2(회귀 테스트가 마침표 차이로 항상 참), 보통 #3(keywordRestates가 반대 주장 쌍도 중복 판정), 낮음 #4·#5 함께 2회차.
 - 2026-11-26 ai-social-fix-dup: 2회차 FAIL — 보통 #1(final 단계 호출부가 drop-only 결과 버림), 낮음 #2(drop 기록 kept가 지운 문장)·#3(반의어·시점 차이 쌍 오판)·#4(새 경로 테스트 없음) 함께 3회차(마지막).
 - 2026-11-26 ai-social-fix-dup: 3회차 PASS. 남은 낮음 2(근거 표식 있는 문장끼리 반복은 병합 거절 시 유지 — 범위 밖, drop의 trace 라벨 merged) 수용. 최종 1288 테스트·typecheck 통과.
+- 2026-11-26 ai-social-voice-meta: 1회차 FAIL — 보통 #1(isMentionOnlySentence 한글 뒤  항상 거짓, 문두 접속 분기 죽음), 낮음 #2(편집자 meta 오지적 시 정상 판단 voice도 삭제)·#3·#4 함께 2회차.
+- 2026-11-26 ai-social-voice-meta: 2회차 PASS. 남은 낮음 3(사실 토큰 가드 테스트가 다른 이유로 통과·의미 예고 분기 목록 뒤 조건 없음·휴리스틱 미탐/과탐 예 2) 마지막 3회차로 수정.
+- 2026-11-26 ai-social-voice-meta: 3회차 PASS(한도). 남은 낮음 3(중복 테스트·이름, 일반화 서술어 활용형 미탐, 목적어 1개 출처 주어 문장 언급 판정 — 수정 경로행) 수용. 실측 초안 과탐 0(QA 확인). 최종 1304 테스트·typecheck 통과.

@@ -441,6 +441,7 @@ export function buildReviewerPrompts(
 - 주제 무관(offTopic): 글 제목이 가리키는 주제 대상(제품·프로젝트)이 아니라 다른 대상의 사례·실험을 근거로 한 항목(예: 주제가 Reason Network인데 카드가 Pi Dash 실험을 말함)은 카드와 일치해도 verdict를 overstated로 하고 "offTopic":true를 쓰세요. 다른 항목(제목·소제목 등)에서 같은 무관 근거를 지적할 때는 무관한 카드·출처 번호를 "offTopicRefs":["F25","S3"]에 적으세요(비우면 그 항목 자신의 근거만 무관으로 봅니다). 단순히 카드와 다른 수치·강한 표현이면 offTopic이 아니라 일반 verdict로만 판정하세요. 그 사례와 주제 대상의 관계를 원문이 직접 말하는 경우만 offTopic 없이 supported입니다.
 - 시점 구분(이전 값 vs 새 값): 원문이 "이전/기존/예전/previously/was/used to/old default"처럼 **이전** 상태(값·동작)를 말하는데 문장이 "이전·기존·원래·~였" 같은 과거 표지 없이 현재·새 동작처럼 쓰면 distorted입니다(예: 원문 "이전에는 기본값이 0.92라 8%를 남겼다"를 "기본값 0.92로 설정해 8% 여유를 남겼습니다"로 씀). note에 "이전 값을 현재로 씀"이라고 적으세요. 같은 설정의 이전 값과 새 값이 한 글에 나오면 문장마다 어느 시점인지 구분되어야 합니다.
 - 출처 표현 정확성: 항목이 출처의 종류를 지칭하면(릴리스 노트·README·모델 카드·논문·공식 블로그·문서·기사 등) 근거 카드의 [출처 종류]와 같아야 합니다. 다르게 부르면(예: 모델 카드 자료를 "릴리스 노트"라고 함) unsupported이고 note에 올바른 종류를 적으세요.
+- 남의 인식·경향·다수 일반화: 마커 없는 문장이 "많은 사용자들이 ~하는 경향입니다", "~가 생각보다 많다", "대부분 ~라고 생각합니다"처럼 다른 사람들의 생각·행동·비율을 말하면 사실 주장입니다(의견이 아님). 원문이 그렇게 말하는 구절을 quote·sourceId로 대지 못하면 unsupported이고 noNewClaim=false입니다.
 - 의견·해석 문장은 사실 주장과 구분되어 있으면(예: "~로 보인다", "내 생각엔") 근거 카드 없이도 factual=false, supported입니다. 다만 그 안에 카드에 없는 수치·비교·경험이 섞여 있으면 unsupported입니다.
 factual: 그 항목이 사실을 주장하면 true(= fact), 사실 주장이 없는 설명·연결·의견·독자로서의 의문·아직 안 해본 것이면 false(= voice). 근거 마커([근거: …])가 있는 항목도, 문장이 수치·이름·버전·날짜 없이 설명·의견·판단뿐이고 원문에 없는 새 사실이 없으면(예: "최종 판단은 직접 확인해서 내려야 합니다") factual=false, noNewClaim=true로 판정하세요 — 기계가 문장에 수치·이름·버전·날짜가 없는 것을 확인하면 마커를 떼고 voice로 남깁니다. 수치·이름·버전·날짜가 있거나 noNewClaim이 아니면 마커가 있는 항목은 factual=false여도 fact로 검사됩니다. 마커가 없는 사실 문장은 반드시 quote와 sourceId를 쓰세요 — 기계가 quote가 sourceId 출처에 있는지, 문장의 수치·이름·버전이 그 출처에 모두 있는지 확인하며, 하나라도 어긋나거나 문장에 그런 확인 가능한 낱말이 없으면 위반(고쳐 쓰기 대상)입니다.
 구분: unsupported는 원문에 없는 사실, distorted는 있는 사실들을 잘못 엮은 것입니다.
@@ -849,6 +850,7 @@ async function evaluate(draft: Draft, cards: Map<string, CardRef>, deps: WriterD
     if (isSentence && !e.code) reasons.push(...brokenCommandReasons(e.entry.text), ...cjkMixReasons(e.entry.text, allSourceText));
     if (e.entry.kind === 'title') reasons.push(...titleViolations(e.entry.text));
     if (e.entry.kind === 'heading') reasons.push(...headingViolations(e.entry.text), ...cjkMixReasons(e.entry.text, allSourceText));
+    if (isSentence && !e.code && isMentionOnlySentence(e.entry.text)) reasons.push('내용 없는 언급 문장 — "~도 언급합니다"처럼 무엇을 다룬다는 사실만 전하고 내용이 없다. 근거 카드가 말하는 내용을 한 문장으로 쓰거나, 쓸 내용이 없으면 삭제');
     if (e.ref.kind === 'sentence') {
       const k = unitKey(e.ref.s, e.ref.p, e.ref.q);
       reasons.push(...(aiTells.get(k) ?? []), ...(styleViol.get(k) ?? []), ...(defaultConflicts.get(k) ?? []));
@@ -865,6 +867,8 @@ async function evaluate(draft: Draft, cards: Map<string, CardRef>, deps: WriterD
     const rv = reviews[i];
     if (!rv) reasons.push('리뷰어가 이 항목을 판정하지 않음');
     else {
+      // 남의 인식·경향·다수 일반화: 근거 표식이 없는 voice 문장이 원문 구절(quote)로 뒷받침되지 않으면 supported여도 unsupported
+      if (isSentence && !e.code && e.entry.cardIds.length === 0 && !(e.entry.srcIds?.length) && isOthersGeneralization(e.entry.text) && !(rv.quote && locateQuote(rv.quote, sources, cards, rv.sourceId) >= 0)) reasons.push(OTHERS_GENERALIZATION_REASON);
       // 부재 주장("문서에 없다/비어 있다"): voice·fact 구분 없이 원문 전체 대조. 리뷰어가 absenceOk=true를 명시하지 않으면 위반(fail-closed),
       // absenceQuote가 원문에 실제로 있으면(그 주제가 다뤄짐) absenceOk와 무관하게 위반
       if (e.entry.absence) {
@@ -3678,7 +3682,8 @@ export function stripDanglingListLeads(draft: Draft): string[] {
         // 끊긴 목록 예고, 또는 절이 다룰 대상만 예고하는 메타 문장("~사용법을 짚어봄."; 바로 뒤가 목록·명령 줄이면 제 역할을 하므로 남김)
         // 읽기 리드 메타("~를 보니 몇 가지 걸리는 점이 있습니다.")는 내용을 다음 문장에 넘기는 예고이므로, 근거 표식 없이 뒤에 문장이 이어질 때 지운다
         const readingLead = isVoiceSentence(cand) && !cand.code && markerIdsOf(cand).length === 0 && isReadingLeadMeta(cand.text) && !!nextSentenceOf(sec, p, q);
-        if (!readingLead && !isDanglingListLeadAt(sec, p, q) && !(isVoiceSentence(cand) && !cand.code && isSectionAnnounceMeta(cand.text) && !isListOrCommand(nextSentenceOf(sec, p, q)))) continue;
+        const meaningLead = isVoiceSentence(cand) && !cand.code && markerIdsOf(cand).length === 0 && isMeaningAnnounceMeta(cand.text) && !!nextSentenceOf(sec, p, q) && !isListOrCommand(nextSentenceOf(sec, p, q)) && machineCheck(cand.text, [[draft.title, ...draft.sections.map((x) => x.heading ?? ''), ...listSentences(draft).map((u) => u.sentence).filter((x) => x !== cand).map((x) => x.text)].join(' ')]).length === 0;
+        if (!readingLead && !meaningLead && !isDanglingListLeadAt(sec, p, q) && !(isVoiceSentence(cand) && !cand.code && isSectionAnnounceMeta(cand.text) && !isListOrCommand(nextSentenceOf(sec, p, q)))) continue;
         const x = sec.paragraphs[p][q];
         if (sec.paragraphs.flat().filter((y) => y !== x && !y.code).length < 1) continue;
         // 역할 보호: tradeoff·opinion 절의 마지막 voice 문장은 지우지 않는다(편집자 delete 경로와 같은 기준)
@@ -3747,6 +3752,99 @@ export function isSectionAnnounceMeta(text: string): boolean {
   if (/않|없|못|때문|경우|할 때|수 있/.test(pre)) return false;
   if (/(?:^|\s)[가-힣A-Za-z0-9._-]+(?:은|는)\s/.test(pre)) return false; // 주어-서술
   return true;
+}
+
+/**
+ * 남의 인식·경향·다수 일반화 문장("많은 사용자들이 ~를 ~와 동일시하는 경향입니다", "~가 생각보다 많다는 점을 문서에서 확인할 수 있습니다", "대부분 ~라고 생각합니다"):
+ * 사용자·개발자 같은 다수의 생각·행동·비율을 말하는데 원문이 그렇게 말하지 않으면 근거 없는 일반화다. 표식(근거 마커)이 없는 voice 문장에만 쓴다.
+ * 글쓴이 자신의 의견("저는 ~라고 생각합니다")·조건 문장은 걸리지 않는다(다수·경향 표지가 있을 때만 true).
+ */
+export function isOthersGeneralization(text: string): boolean {
+  const t = text.replace(/\[(?:F|S)\d+\]/g, '').replace(/\s+/g, ' ').trim();
+  if (/`|\$ |https?:/.test(t)) return false;
+  const crowd = '(?:사용자|개발자|사람|유저|이용자|엔지니어|운영자|팀)(?:들)?';
+  if (new RegExp(`(?:많은|대부분의?|다수의|상당수의?|흔히|보통의?)\\s*${crowd}(?:이|은|는|가|도)?(?:\\s|$)[^.]*(?:경향|착각|오해|동일시|혼동|생각|여기|믿|기대|선호|겪|쓰|사용|하고 있|합니다|한다|씁|씀|둡|둠|넘어가)`).test(t)) return true;
+  if (/(?:경향|추세)(?:이|입니다|이다|임|이에요)[.!]?$/.test(t) && /(?:많은|대부분|다수|흔히|보통)/.test(t)) return true;
+  if (/생각보다\s*(?:많|적|흔)(?:다|습니다|은|음|아)/.test(t)) return true;
+  if (/(?:대부분|다수|많은\s*(?:경우|이들|분))[^.]*(?:라고|다고)\s*(?:생각|여기|믿|보|느끼)/.test(t)) return true;
+  return false;
+}
+
+/** 이유 문구: 근거 없는 남의 인식·경향 일반화는 원문이 직접 말할 때만 쓸 수 있다. */
+export const OTHERS_GENERALIZATION_REASON = '리뷰어: unsupported (남의 인식·경향·다수 일반화 — "많은 사용자가 ~하는 경향"·"생각보다 많다"류는 원문이 그렇게 말할 때만 쓸 수 있음. 원문이 말하는 내용으로 바꾸거나 삭제)';
+
+/**
+ * 내용 없는 언급 문장("참고로 Ollama 블로그는 M5 칩에서의 GPU Neural Accelerators 활용도 언급합니다."): 무엇을 다룬다는 사실만 전하고 그 내용은 말하지 않는다.
+ * 문두 접속("참고로/덧붙여/한편/그 밖에")이나 출처 주어("~ 블로그는/문서는")가 있고, 서술어가 언급·거론·다룸으로 끝나며, 내용을 담는 인용절("~라고/~고 언급")·절·부정이 없을 때만 true.
+ */
+export function isMentionOnlySentence(text: string): boolean {
+  const t = text.replace(/\[(?:F|S)\d+\]/g, '').replace(/\s+/g, ' ').trim();
+  if (/`|\$ |https?:/.test(t)) return false;
+  const m = /^(.*?)\s*(?:도\s*)?(?:언급|거론|다룹|다루|다룸|소개)(?:합니다|한다|함|하고 있습니다|하기도 합니다|하기도 한다|니다|ㅂ니다)[.!]?$/.exec(t);
+  if (!m) return false;
+  const pre = m[1].trim();
+  if (pre.length < 6 || pre.length > 70) return false;
+  const lead = /^(?:참고로|덧붙이면|덧붙여|한편|그 밖에|그밖에|또한|아울러)(?![가-힣])/.test(pre);
+  const srcSubject = /(?:블로그|문서|문서는|릴리스 노트|README|공식|자료|글|페이지|노트)(?:는|은)\s/.test(pre);
+  if (!lead && !srcSubject) return false;
+  // 출처 주어만 있고(참고로 등 문두 접속 없음) 목적어에 구체 내용 항목이 둘 이상이면 내용 있는 소개("이 문서는 설치 절차와 업데이트 방법을 다룹니다.")
+  if (!lead) {
+    const obj = pre.replace(/^.*?(?:은|는)\s+/, '');
+    if (obj.split(/(?:와|과|및|,)\s*/).filter((x) => x.trim().length >= 2).length >= 2) return false;
+  }
+  if (/(?:라고|다고|며|으며|고|면|지만|는데|니까|때문|위해|해서)\s*$/.test(pre)) return false;
+  if (/[가-힣](?:라고|다고|이라고|으며|이며|지만|면|다면|는데)(?=\s|$)/.test(pre)) return false;
+  if (/않|없|못|때문|수 있|할 때|경우/.test(pre)) return false;
+  return true;
+}
+
+/**
+ * 의미 예고 메타("v0.40.0에서 '기본 전환'이 의미하는 바는 명확합니다."): 무엇이 의미하는 바가 명확하다고만 말하고 그 내용은 다음 문장에 넘긴다.
+ * "~이/가 의미하는 바/것/점은 명확/분명합니다"로 끝나고 그 밖의 서술이 없을 때만 true.
+ */
+export function isMeaningAnnounceMeta(text: string): boolean {
+  const t = text.replace(/\[(?:F|S)\d+\]/g, '').replace(/\s+/g, ' ').trim();
+  if (/`|\$ |https?:/.test(t)) return false;
+  const m = /^(.*?)(?:이|가)\s*(?:의미하는|뜻하는|가리키는)\s*(?:바|것|점)(?:는|은)\s*(?:명확|분명|단순)(?:합니다|하다|함|해요|한 편입니다)[.!]?$/.exec(t);
+  if (!m) return false;
+  const pre = m[1].trim();
+  if (pre.length < 2 || pre.length > 50) return false;
+  if (/않|없|못|때문|경우|할 때|수 있/.test(pre)) return false;
+  return true;
+}
+
+/** 자료 확인 과정 메타("~인지 확인하기 위해 자료에서 관련 내용을 정리하며 … 확인합니다."): 무엇을 확인하려 했다는 과정만 말하고 내용이 없다. 숫자·코드가 없고 "~하기 위해 … ~합니다"로 끝날 때만 true. */
+export function isResearchProcessMeta(text: string): boolean {
+  const t = text.replace(/\[(?:F|S)\d+\]/g, '').replace(/\s+/g, ' ').trim();
+  if (/`|\$ |https?:/.test(t) || /\d/.test(t.replace(/\bv?\d+(?:\.\d+)+\b/gi, ' '))) return false;
+  return /(?:확인|파악|비교|정리|살펴|알아)(?:하기 위해|하려고|해 보려고)\s[^.]*(?:자료|문서|글|내용)[^.]*(?:확인|정리|살펴|알아|파악|비교)(?:합니다|한다|함|보겠습니다|봅니다)[.!]?$/.test(t);
+}
+
+/** 빈 평가 메타("이 부분은 문서상으로는 명확한 경계선이 그어져 있는 것으로 보입니다."): 지시어 주어 + 문서상 표현 + 보입니다/명확합니다 평가뿐인 문장. 숫자·코드·URL이 있으면 false. */
+export function isEmptyEvaluationMeta(text: string): boolean {
+  const t = text.replace(/\[(?:F|S)\d+\]/g, '').replace(/\s+/g, ' ').trim();
+  if (/`|\$ |https?:/.test(t) || /\d/.test(t.replace(/\bv?\d+(?:\.\d+)+\b/gi, ' '))) return false;
+  if (t.length > 80) return false;
+  const deictic = /^(?:이|그)\s*(?:부분|점|대목|내용|변경|경계)(?:은|는|이|도)\s/.test(t) || /^이(?:것)?는\s/.test(t);
+  const docBased = /(?:문서|자료|글|공식 문서)(?:상|에서는|상으로는|로는|만으로는)/.test(t);
+  const evaluative = /(?:것으로 보입니다|것 같습니다|보입니다|보인다|명확합니다|분명합니다|명확하다|분명하다)[.!]?$/.test(t);
+  return deictic && docBased && evaluative;
+}
+
+/** 편집자 meta 지적을 overlaps 없이 받아들일 수 있는 메타 형태 판정 목록: 읽기·확인 과정 메타, 빈 평가, 예고(의미·절), 남의 경향 일반화. */
+export function isMetaShapedVoice(text: string): boolean {
+  return isResearchProcessMeta(text) || isEmptyEvaluationMeta(text) || isMeaningAnnounceMeta(text) || isOthersGeneralization(text) || isSourceReadingMeta(text) || isSectionAnnounceMeta(text);
+}
+
+/** 근거 표식 없는 비사실 voice 문장이 글 어디에도 새 정보를 더하지 않는가: 사실 토큰(이름·수치·버전·날짜)이 없거나 글의 다른 곳에 모두 있다. 코드·URL이 있으면 false. */
+function isNonFactVoiceAmong(target: DraftSentence, restText: string): boolean {
+  if (!isVoiceSentence(target) || markerIdsOf(target).length > 0) return false;
+  if (/`|\$ |https?:/.test(target.text)) return false;
+  // 메타 형태(과정·예고·빈 평가·읽기·일반화)일 때만 overlaps 없이 허용한다. 판단 voice("라우팅 변경으로 보는 편이 맞습니다.")는 편집자가 meta로 오지적해도 일반 delete 검사로 보낸다
+  if (!isMetaShapedVoice(target.text)) return false;
+  // 조건·부정·가능을 말하는 문장은 내용을 담은 주장일 수 있어 일반 delete 검사로 보낸다(남의 경향 일반화는 근거 없는 voice라 예외)
+  if (/않|없|못|때문|수 있|[가-힣]면(?=\s|$)|[가-힣]다면/.test(target.text) && !isOthersGeneralization(target.text) && !isResearchProcessMeta(target.text)) return false;
+  return machineCheck(target.text, [restText]).length === 0;
 }
 
 /** 한국어 문장 낱말 → 영어 원문 대응어(한국어↔영어 어휘 불일치 보완). 표식 문장의 quote 주변에 둘 이상 대응하면 관련 구간으로 본다. */
@@ -4306,7 +4404,9 @@ export async function finalEditorPass(
       const heading = next.sections[pos.s].heading;
       const others = issue.overlaps.map((n) => cur.get(n)).filter((x): x is DraftSentence => !!x && x !== target && !x.code);
       const machineOk =
-        (issue.kind === 'meta' && isVoiceSentence(target) && (isMetaSentence(target.text) || isSectionAnnounceMeta(target.text) || isSourceReadingMeta(target.text) || isDanglingListLeadAt(next.sections[pos.s], pos.p, pos.q))) ||
+        (issue.kind === 'meta' && isVoiceSentence(target) && (isMetaSentence(target.text) || isSectionAnnounceMeta(target.text) || isSourceReadingMeta(target.text) || (isMeaningAnnounceMeta(target.text) && !isListOrCommand(nextSentenceOf(next.sections[pos.s], pos.p, pos.q))) || isDanglingListLeadAt(next.sections[pos.s], pos.p, pos.q))) ||
+        // overlaps 없이도: 마커 없는 비사실 voice이고 사실 토큰이 없거나 글 다른 곳에 모두 있으면 메타 지적을 받아들인다(사실 문장·새 토큰이 있는 문장은 계속 overlaps 검사)
+        (issue.kind === 'meta' && !isListOrCommand(nextSentenceOf(next.sections[pos.s], pos.p, pos.q)) && isNonFactVoiceAmong(target, [next.title, ...next.sections.map((x) => x.heading ?? ''), ...listSentences(next).map((u) => u.sentence).filter((x) => x !== target).map((x) => x.text)].join(' '))) ||
         (issue.kind === 'heading-echo' && !!heading && isVoiceSentence(target) && next.sections[pos.s].paragraphs.flat().filter((x) => !x.code).length >= 2 && (isHeadingEcho(target.text, heading) || isPredicateOnlyHeadingEcho(target.text, heading) || isLooseHeadingEcho(target.text, heading) || isEchoWithCoveredRest(target.text, heading, [next.title, ...next.sections.map((x) => x.heading ?? ''), ...listSentences(next).map((u) => u.sentence).filter((x) => x !== target).map((x) => x.text)].join(' '))));
       // 기계 예외 delete도 삭제 후 절에 비코드 문장이 1개 이상 남아야 한다(명령 줄만 남는 절 금지)
       if (machineOk && next.sections[pos.s].paragraphs.flat().filter((x) => x !== target && !x.code).length < 1) { logIssue(issue, it, 'rejected', '역할 보호: 삭제 후 절에 비코드 문장이 남지 않음'); continue; }
