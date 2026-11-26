@@ -102,3 +102,7 @@
 - 2026-11-26 ai-social-context-fragment: 1회차 PASS. 남은 낮음 7(orphan 표식이 문단 전체 삭제로 번질 수 있음·단독 조각 미처리·영어 문장 오인·절 경계 전제 오탐·통합 테스트 없음·이음 프롬프트 모순 등) 위해 2회차.
 - 2026-11-26 ai-social-context-fragment: 2회차 PASS. 남은 낮음 8 중 #1(단일 문장 절 전제 경로 예외)·#2(앞 절로 이동한 예시도 지시 대상 잃음으로 봄 — 유효 문장 삭제 위험)·#3(지시 대상 사슬 통합 테스트)·#4(빈 절→폐기 경로 테스트)·#8(JSDoc) 3회차(마지막). #5~#7은 안전 방향·테스트 정밀도라 같이 가능하면.
 - 2026-11-26 ai-social-context-fragment: 3회차 PASS(한도). 남은 낮음 4(출처 제목 증거 테스트 없음·전제 보충문 글 전체 중복 검사 없음·문단 경계 넘는 orphan 표식·polish 뒤 지시 대상 재검사 없음) 수용 — 드문 순서 의존·안전 방향 위주. 최종 1262 테스트·typecheck 통과.
+- 2026-11-26 ai-social-command-token·fix-dup·voice-meta: Bryan '모두 고쳐 반복수정, 최대 3회' — pfDlGcIHonQ 결함(코드 줄 토큰 오분리 삭제, 수정 결과 인접 중복, 빈 voice·메타·일반화). QA 최대 3회. START=744b770
+- 2026-11-26 ai-social-command-token: 1회차 PASS. 낮음 4(예고 정규식이 조건·결과 문장까지 삼킴·label:value 산문 묶음·전 출처 대조와 commandGrounded 불일치·한 단어 인라인 코드 미보존) 위해 2회차.
+- 2026-11-26 ai-social-command-token: 2회차 PASS. 남은 낮음 5 중 #1~#4(죽은 코드·버전/약어 명령 오인·예고 판정 주어 있는 사실 문장·틀린 주석) 마지막 3회차, #5(출처 목록 늘 수 있음)는 의도된 정합화로 수용.
+- 2026-11-26 ai-social-command-token: 3회차 PASS. 남은 낮음 3(KNOWN_CLI 밖 단어 명령 미보존·일반 낱말 CLI 겹침·주어 판정 범위) 수용 — 안전 방향·드묾. 최종 1280 테스트·typecheck 통과.

@@ -90,6 +90,17 @@ function jsonLdDate(doc: any): string | null {
   return null;
 }
 
+const KNOWN_CLI = new Set(['ollama', 'docker', 'git', 'npm', 'npx', 'pnpm', 'yarn', 'bun', 'brew', 'pip', 'pip3', 'uv', 'uvx', 'curl', 'wget', 'python', 'python3', 'node', 'make', 'cargo', 'go', 'kubectl', 'helm', 'conda', 'mise', 'vllm', 'llama-server', 'nvidia-smi']);
+/**
+ * 한 단어 인라인 코드가 명령 형태인가(보수적): 알려진 CLI 이름, ./·/·~/ 경로, 또는 숫자가 든 소문자 하이픈 식별자(gpt-4o 류).
+ * 버전(v1.2.3·0.40.0)·약어(e.g.)·대문자 시작 제품명(Node.js)·일반 하이픈 낱말(open-source)은 아니다.
+ */
+export function isSingleWordCommand(t: string): boolean {
+  if (KNOWN_CLI.has(t)) return true;
+  if (/^(?:\.{1,2}\/|~\/|\/)[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(t)) return true;
+  return /^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$/.test(t) && /\d/.test(t);
+}
+
 /** 순수 함수: HTML 문자열 → 본문 추출. 네트워크 없음(테스트 대상). */
 export function extractArticle(html: string, pageUrl: string): ArticleContent | null {
   const { document } = parseHTML(html);
@@ -110,8 +121,21 @@ export function extractArticle(html: string, pageUrl: string): ArticleContent | 
   if (text.length < MIN_ARTICLE_CHARS) return null;
 
   const images: string[] = [];
+  const commands: string[] = [];
   if (article.content) {
     const { document: body } = parseHTML(`<!doctype html><html><body>${article.content}</body></html>`);
+    // 코드 블록(<pre>) 줄과 공백 있는 인라인 <code> 스팬: 플레인 텍스트로 바뀌며 흐려지는 명령 경계를 보존한다(줄머리 `$ `·`> ` 표지·공백 정규화)
+    const addCmd = (x: string) => {
+      const c = x.normalize('NFC').replace(/\s+/g, ' ').trim().replace(/^[$>]\s+/, '');
+      if (c && c.length <= 400 && !commands.includes(c)) commands.push(c);
+    };
+    for (const pre of Array.from(body.querySelectorAll('pre')) as any[]) for (const line of String(pre.textContent || '').split('\n')) addCmd(line);
+    for (const code of Array.from(body.querySelectorAll('code')) as any[]) {
+      if (code.closest?.('pre')) continue;
+      const t = String(code.textContent || '').trim();
+      if (t.includes('\n')) continue;
+      if (/\s/.test(t) || isSingleWordCommand(t)) addCmd(t);
+    }
     for (const img of Array.from(body.querySelectorAll('img')) as any[]) {
       const abs = absolutize(img.getAttribute('src') || img.getAttribute('data-src') || img.getAttribute('data-lazy-src'), baseHref);
       if (abs && !images.includes(abs) && abs !== ogImage) images.push(abs);
@@ -136,6 +160,7 @@ export function extractArticle(html: string, pageUrl: string): ArticleContent | 
     siteName,
     images,
     ogImage,
+    ...(commands.length > 0 ? { commands: commands.slice(0, 200) } : {}),
   };
 }
 

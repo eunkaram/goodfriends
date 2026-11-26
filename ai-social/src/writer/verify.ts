@@ -91,6 +91,14 @@ export function extractTokens(sentence: string): FactToken[] {
     out.push({ kind: 'month', value: String(Number(m[2])) });
     if (m[3]) out.push({ kind: 'number', value: String(Number(m[3])) });
   });
+  // 모델 태그(gemma4:12b-mlx, llama3:8b-instruct-q4_K_M): 콜론·하이픈·숫자가 섞인 태그는 통째로 한 이름으로 센다(쪼개면 '12'·'b-mlx'가 따로 뽑혀 원문에 있는 태그가 없다고 걸린다)
+  // 왼쪽은 소문자 식별자, 오른쪽은 모델 태그 꼴(12b·8b-instruct·latest·q4_K_M·fp16)일 때만. 'Ollama:0.40.0'·'note:foo'·'localhost:8080'은 기존대로 갈라 둔다.
+  text = text.replace(/(?<![A-Za-z0-9._:/-])[a-z][a-z0-9]*(?:[-.][a-z0-9]+)*:(?:\d+(?:\.\d+)?[A-Za-z]+|latest|[a-z]+\d[A-Za-z0-9]*)(?:[-._][A-Za-z0-9]+)*(?![A-Za-z0-9:/])/g, (tok) => {
+    out.push({ kind: 'name', value: tok });
+    return ' ';
+  });
+  // 수치로 시작하는 태그 조각(12b-mlx, 4bit-mlx): 숫자와 'b-mlx'로 갈라지지 않게 한 이름으로 센다
+  take(/(?<![A-Za-z0-9._-])\d+(?:\.\d+)?[A-Za-z]+(?:-[A-Za-z0-9]+)+(?![A-Za-z0-9])/g, (m) => out.push({ kind: 'name', value: m[0] }));
   // 버전: v1.2.3, 3.5, 1.2.3-beta 는 이름 규칙이 처리
   take(/\bv?\d+(?:\.\d+)+\b/gi, (m) => out.push({ kind: 'version', value: m[0].toLowerCase().replace(/^v/, '') }));
   // 영문 이름: 대문자 포함 또는 하이픈 포함 토큰(GPT-5, Claude, open-source). 숫자 섞인 이름(Qwen3)도 여기서 소비.
@@ -776,9 +784,20 @@ async function evaluate(draft: Draft, cards: Map<string, CardRef>, deps: WriterD
     let voiceExempt = false; // 마커가 달렸지만 리뷰어가 voice(noNewClaim)로 확인해 마커를 뗀 문장
     const isSentence = e.entry.kind === 'sentence';
     const label = KIND_LABEL[e.entry.kind];
-    const machine = machineCheck(e.entry.text, e.evidence).map((m) => `기계 대조: ${m}이(가) 근거 원문(카드 quote·출처 원문)에 없음`);
+    // 코드 줄은 원문 명령과 한 줄 전체가 같으면(정규화 비교) 토큰 단위 기계 대조를 건너뛴다(모델 태그 등 원문에 있는 명령 인자를 토큰 오분리로 거절하지 않는다)
+    // 인용한 카드가 아닌 다른 출처 원문에 있는 명령도 "원문에 있는 명령"이다(카드 연결이 어긋나도 원문에 글자 그대로 있는 코드 줄을 잃지 않는다)
+    let cmdViol = e.code ? commandViolations(e.entry.text, e.evidence, e.commands) : [];
+    if (cmdViol.length > 0 && e.sentence) {
+      // 같은 규칙(commandInOtherSources): 인용 카드·[S#] 출처를 먼저 보고, 다른 출처에서만 발견되면 그 출처를 srcIds에 보강해 출처 표기와 맞춘다
+      const other = commandInOtherSources(e.entry.text.replace(/^\$\s+/, ''), sources);
+      if (other) {
+        cmdViol = [];
+        if (!(e.sentence.srcIds ?? []).includes(other)) e.sentence.srcIds = [...(e.sentence.srcIds ?? []), other];
+      }
+    }
+    const machine = e.code && cmdViol.length === 0 ? [] : machineCheck(e.entry.text, e.evidence).map((m) => `기계 대조: ${m}이(가) 근거 원문(카드 quote·출처 원문)에 없음`);
     const reasons = [...machine];
-    if (e.code) reasons.push(...commandViolations(e.entry.text, e.evidence, e.commands));
+    if (e.code) reasons.push(...cmdViol);
     else for (const r of findMarkdownResidue(e.entry.text, { inlineCode: opts.style?.inlineCode })) reasons.push(`마크다운 잔여: ${r}`);
     if (e.entry.kind !== 'title' && !e.code && hasExperienceClaim(e.entry.text)) reasons.push('지어낸 직접 경험 표현("써 보니/설치해 봤다" 등) — 자료를 읽은 입장으로만');
     if (isSentence && !e.code) reasons.push(...brokenCommandReasons(e.entry.text), ...cjkMixReasons(e.entry.text, allSourceText));
@@ -1601,12 +1620,23 @@ export function attachEnvQualifier(keeper: DraftSentence, later: DraftSentence, 
   return attached;
 }
 
-/** 명령 문자열이 근거(카드 출처 원문·[S#] 출처 원문)의 명령과 글자 그대로 같은가 — 평가의 코드 줄 규칙(commandViolations)과 같은 증거로 본다. */
-function commandGrounded(cmd: string, ids: string[], srcIds: string[], cards: Map<string, CardRef>, sources: ResearchSource[], title: string): boolean {
+/** 인용 카드·[S#] 출처에 없는 명령을 다른 출처 원문에서 찾는다: 있으면 그 출처 표기('S2'), 없으면 null. 코드 줄 검증과 산문 조각 승격이 같이 쓴다. */
+function commandInOtherSources(cmd: string, sources: ResearchSource[]): string | null {
+  for (let i = 0; i < sources.length; i++) {
+    if (commandViolations(`$ ${cmd}`, [sources[i].text], sources[i].commands ?? []).length === 0) return `S${i + 1}`;
+  }
+  return null;
+}
+
+/**
+ * 명령 근거 판정: 인용 카드·[S#] 출처(우선)에 글자 그대로 있으면 ''(출처 보강 불필요), 다른 출처에서만 발견되면 그 출처 표기('S2'; 호출부가 srcIds에 보강), 없으면 null.
+ */
+export function commandSupport(cmd: string, ids: string[], srcIds: string[], cards: Map<string, CardRef>, sources: ResearchSource[], title: string): string | null {
   const srcs = srcIds.map((id) => sources[(parseSourceNo(id) ?? 0) - 1]).filter((y): y is ResearchSource => !!y);
   // 평가(evaluate)의 증거 범위와 같다: 카드 출처 원문 + [S#] 출처 원문 + 글 제목·카드 출처 제목
   const titleEvidence = [title, ...new Set([...cards.values()].map((c) => c.card.sourceTitle))];
-  return commandViolations(`$ ${cmd}`, [...evidenceFor(ids, cards), ...srcs.map((y) => y.text), ...titleEvidence], [...ids.flatMap((id) => cards.get(id)?.sourceCommands ?? []), ...srcs.flatMap((y) => y.commands ?? [])]).length === 0;
+  if (commandViolations(`$ ${cmd}`, [...evidenceFor(ids, cards), ...srcs.map((y) => y.text), ...titleEvidence], [...ids.flatMap((id) => cards.get(id)?.sourceCommands ?? []), ...srcs.flatMap((y) => y.commands ?? [])]).length === 0) return '';
+  return commandInOtherSources(cmd, sources);
 }
 
 async function applyFixes(
@@ -1790,7 +1820,10 @@ async function applyFixes(
           if (!frag) return [r];
           const ids = r.cardIds.length > 0 ? r.cardIds : orig?.cardIds.length ? orig.cardIds : draft.sections[s].factIds;
           const srcIds = r.srcIds?.length ? r.srcIds : orig?.srcIds ?? [];
-          return commandGrounded(frag, ids, srcIds, cards, ctx.sources, draft.title) ? [{ text: `$ ${frag}`, cardIds: [...r.cardIds], ...(srcIds.length ? { srcIds: [...srcIds] } : {}), code: true }] : [];
+          const sup = commandSupport(frag, ids, srcIds, cards, ctx.sources, draft.title);
+          if (sup === null) return [];
+          const outSrc = sup && !srcIds.includes(sup) ? [...srcIds, sup] : [...srcIds];
+          return [{ text: `$ ${frag}`, cardIds: [...r.cardIds], ...(outSrc.length ? { srcIds: outSrc } : {}), code: true }];
         });
       }
       if (!op.pre) {
@@ -4628,7 +4661,12 @@ export async function verifyDraft(
   /** 말투(끝맺음)·용어 최종 교정: 보강·늦은 재진술로 들어온 문장까지 포함하도록 finish 끝에서 한 번 실행한다. */
   const lateFixes = async (d: Draft): Promise<void> => {
     // 산문 속 명령 조각: 같은 명령이 이미 코드 줄이면 삭제, 근거 원문의 명령과 같으면 코드 줄로 분리, 아니면 삭제(LLM 호출 없음)
-    const frag = splitCommandFragments(d, (cmd, x, s) => commandGrounded(cmd, x.cardIds.length > 0 ? x.cardIds : d.sections[s].factIds, x.srcIds ?? [], cards, bundle.sources, d.title));
+    const frag = splitCommandFragments(d, (cmd, x, s) => {
+      const sup = commandSupport(cmd, x.cardIds.length > 0 ? x.cardIds : d.sections[s].factIds, x.srcIds ?? [], cards, bundle.sources, d.title);
+      if (sup === null) return false;
+      if (sup && !(x.srcIds ?? []).includes(sup)) x.srcIds = [...(x.srcIds ?? []), sup]; // 다른 출처에서 찾았으면 그 출처를 근거로 기록(코드 줄이 srcIds를 이어받는다)
+      return true;
+    });
     if (frag.length > 0) {
       review.commandFragments = [...(review.commandFragments ?? []), ...frag];
       // 조각 삭제로 빈 절이 되면 걷는다(남은 섹션 수 하한은 gated가 확인해 폐기). 코드 줄만 남는 절은 그대로 둔다
