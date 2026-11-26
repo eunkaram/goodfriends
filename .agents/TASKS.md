@@ -34,6 +34,7 @@
 | ai-social-title-recover | 개요 제목 위반으로 글 전체 폐기 방지(제목만 재생성) + gf-local 메모·읽기형 유도 문체 정리 (Bryan 요청 재실행 후속 2026-11-25) | 완료(3회차) | qa | .agents/qa/ai-social-title-recover-3.md |
 | ai-social-cross-repeat | 절 간 반복(수치·식별자 공유 쌍)·결론 사실 재진술·편집자 삭제 표식 처리(heading-echo·같은 출처 repeat) (t51RKIwn6Hk 후속 2026-11-25) | 완료(3회차) | qa | .agents/qa/ai-social-cross-repeat-3.md |
 | ai-social-meta-register | "문서를 보니 걸리는 점이 있습니다"형 리드 메타 삭제 + 남는 접속어(또한) 정리 + 편집자·수정 LLM 말투 보존 (t51RKIwn6Hk 후속 2026-11-25) | 완료(3회차) | qa | .agents/qa/ai-social-meta-register-3.md |
+| ai-social-outline-structure | 개요 구조 위반(tradeoff·opinion 누락)으로 글 전체 폐기 방지 + 전개 틀 문구와 구조 규칙 충돌 정리 (재생성 검증 중 발견 2026-11-25) | 완료(2회차) | qa | .agents/qa/ai-social-outline-structure-2.md |
 
 ## 작업 상세
 
@@ -141,3 +142,8 @@
 - 배경: t51RKIwn6Hk 한계 절 "ggml 사본 일치 조건과 성능 관련 문서를 보니 몇 가지 걸리는 점이 있습니다. 또한 MoE 모델의 expert가…" — 내용 없는 리드 메타가 남고 다음 문장이 "또한"으로 시작. 편집자 grammar replace가 "우선시해야 합니다"→"우선시해야 함"(음슴체)로 바꿨고, 리뷰 수정(fix)도 "제공됨"을 만들었다(늦은 register fix가 되돌림).
 - 요구: (1) "~를 보니/~를 읽어 보니/~를 살펴보니 (몇 가지) 걸리는/눈에 띄는/짚을 점이 있습니다"처럼 뒤 문장을 예고만 하는 리드 메타를 기계 삭제(isSourceReadingMeta 계열 확장, 역할 보호 유지). 내용이 있는 판단 문장("~가 가장 눈에 띄었습니다" 같은 도입 소감)은 지우지 않는다. (2) 삭제·병합으로 문단 첫 문장이 된 문장 앞의 이음 접속어("또한", "그리고", "이와 함께", "한편" 등)를 제거. (3) 편집자 replace·리뷰 수정 LLM 결과의 끝맺음이 페르소나 말투(코드의 register)와 다르면 그 자리에서 register-fix로 교정하거나 거절, 그리고 해당 프롬프트에 말투를 코드 register 기준으로 명시(DB의 옛 tone 문구가 끼어드는지 확인, 끼어들면 코드 기준 우선). (4) 실측 문장 픽스처로 회귀 테스트.
 - 완료: 회귀 테스트 — 리드 메타 삭제 + 뒤 문장 "또한" 제거, 도입 소감 문장 보존, 편집자 replace가 음슴체를 만들면 합니다체로 교정/거절, 리뷰 수정 프롬프트에 코드 register 반영. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-outline-structure
+- 배경: 2bc7968 뒤 llama.cpp 재생성(publish=false) 3회 중 2회가 `outline-failed: 블로그 구조 위반: 장단점·한계·걸리는 점 섹션(role: tradeoff)이 필요하다`(3번 재시도 모두 같은 위반), 1회 deadline. gf-local frames=[steps, finding-log]이고 pickFrame은 topic URL 해시라 같은 주제는 늘 같은 틀. steps 틀 문구("1단계·2단계… → 막힐 만한 곳 '문제 1:' → 결론 2가지")에는 장단점·한계 단계가 없어 개요 규칙(tradeoff 필수)과 충돌하는 것으로 보인다(확인 필요).
+- 요구: (1) 원인 확인 — llama.cpp 주제가 어떤 틀을 받는지, 각 틀 문구가 tradeoff·opinion을 요구하는지 표로 handoff에. 틀 문구가 구조 규칙과 충돌하면 문구를 고쳐(예: steps의 "막힐 만한 곳"을 tradeoff 섹션으로 명시, 결론을 opinion으로) 모든 틀이 intro·tradeoff·opinion 역할과 맞게. (2) 회복 경로: 개요 재시도 끝에 남은 위반이 구조 위반 중 tradeoff/opinion 누락·opinion 위치뿐이면 글을 버리지 말고 개요를 살린다 — LLM 1회로 누락 섹션만 추가(원문 제약·주의 문장 후보와 카드 근거를 주고, 추가 섹션의 factIds도 validateOutline 검사), opinion 위치는 기계로 끝에 옮김. 재생성 후에도 위반이면 그때 폐기. 첫 시도부터 이 위반뿐이면 남은 재시도 대신 바로 회복(title-recover와 같은 방식, deadline 완화). (3) 개요 단계 로그(`[outline] 시도 N 실패`)가 실행 로그(콘솔)에 남는지 확인하고, 안 남으면 남게 한다(진단용). 호출 증가 산정을 handoff에.
+- 완료: 회귀 테스트 — tradeoff 누락만 남는 모킹에서 섹션 추가로 개요 통과, 추가도 위반이면 outline-failed, opinion이 마지막이 아니면 기계 이동, 모든 틀 문구가 tradeoff·opinion과 충돌하지 않음. `npm test`·`npm run typecheck` 통과.

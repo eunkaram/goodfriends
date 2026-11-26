@@ -75,3 +75,6 @@
 - 2026-11-25 ai-social-meta-register: 1회차 FAIL — 높음 #1(병합문에도 register 검사가 걸려 거절 시 상대 문장만 drop·기록 불일치). 낮음 #2~#4 함께 2회차.
 - 2026-11-25 ai-social-meta-register: 2회차 PASS(1회차 #1 회귀 테스트가 수정 전 동작에서 실패함을 QA가 확인). 마지막 3회차로 낮음 #1(않는다·않았다 허용 목록 추가)·#2(merges 기록을 교정 뒤 문장으로)·#3(이음 접속어 제거를 모든 삭제 경로로) 수정.
 - 2026-11-25 ai-social-meta-register: 3회차 PASS(한도 도달). 남은 낮음 2(원래 문단 첫 '또한'도 말투·마침표 교정으로 텍스트가 바뀌면 제거됨 — 접속어 한 낱말, 내용 손실 없음 / 판정 이어받기 키 구두점 차이 — 재현 안 됨) 수용. 최종 확인 1112 테스트·typecheck 통과.
+- 2026-11-25 ai-social-outline-structure: 재생성 검증(publish=false) 3회 중 2회 개요 tradeoff 누락 폐기·1회 deadline — Bryan 요청('모두 고쳐') 범위의 후속 수정, QA 최대 3회. START=2bc7968
+- 2026-11-25 ai-social-outline-structure: 1회차 FAIL — 보통 #1(회복 size 보정이 객체 동일성 비교로 항상 no-op, 3섹션 전부 long + tradeoff 누락이면 폐기). 낮음 #2~#4 함께 2회차.
+- 2026-11-25 ai-social-outline-structure: 2회차 PASS. 남은 낮음 1(handoff 미갱신)은 coder가 handoff만 고쳐 해소(코드 변경 없음, 오케스트레이터 확인). 3회차 불필요. 최종 1128 테스트·typecheck 통과.

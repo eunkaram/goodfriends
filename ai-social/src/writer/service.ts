@@ -131,9 +131,9 @@ export class WriterService {
 }
 
 /** 운영용 팩토리: HttpClient·RobotsChecker를 여기서 묶어 robots 확인을 빠뜨릴 수 없게 한다. */
-export function createWriterService(opts: { llm: WriterLlm; storageDir?: string; fetchImpl?: FetchImpl; mutex?: Mutex }): WriterService {
+export function createWriterService(opts: { llm: WriterLlm; storageDir?: string; fetchImpl?: FetchImpl; mutex?: Mutex; /** 파이프라인 진단 로그(기본: 콘솔). [outline]·[manual]·[writer] 로그가 여기로 온다. */ log?: (msg: string) => void }): WriterService {
   const db = openDatabase(opts.storageDir ?? path.resolve(process.cwd(), 'data'));
   const http = new HttpClient({ fetchImpl: opts.fetchImpl });
   const robots = new RobotsChecker(http);
-  return new WriterService(db, { db, llm: opts.llm, vision: createLocalVision(), http, robots, collect: (c) => collectCandidates(c, http), imageFetch: opts.fetchImpl }, opts.mutex);
+  return new WriterService(db, { db, llm: opts.llm, vision: createLocalVision(), http, robots, collect: (c) => collectCandidates(c, http), imageFetch: opts.fetchImpl, log: opts.log ?? ((m) => console.log(m)) }, opts.mutex);
 }

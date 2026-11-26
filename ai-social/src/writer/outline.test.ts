@@ -158,7 +158,8 @@ describe('개요 재설계: 블로그 구조·길이 불균형·페르소나 문
   });
   it('구조 위반 응답이면 피드백과 함께 다시 요청한다', async () => {
     let n = 0;
-    const llm = mockLlm(() => JSON.stringify(n++ === 0 ? { ...GOOD_OUTLINE, sections: [GOOD_OUTLINE.sections[0], GOOD_OUTLINE.sections[2]] } : GOOD_OUTLINE));
+    // intro가 아닌 개념 섹션으로 시작(회복 불가 구조 위반 — tradeoff/opinion 누락·위치만이면 재시도 대신 구조 회복, outline-structure.test.ts)
+    const llm = mockLlm(() => JSON.stringify(n++ === 0 ? { ...GOOD_OUTLINE, sections: [{ ...GOOD_OUTLINE.sections[0], role: 'concept', heading: '개념부터' }, ...GOOD_OUTLINE.sections.slice(1)] } : GOOD_OUTLINE));
     await generateOutline(makeBundle(), persona, { llm });
     expect(llm.calls[1].messages[1].content).toContain('블로그 구조 위반');
   });
@@ -221,7 +222,7 @@ describe('개요 제목만 위반 → 제목 재생성 (ai-social-title-recover)
   });
   it('마지막(3번째) 시도가 제목만 위반 + 소제목 소실이어도 그 개요로 제목만 재생성한다(총 4호출·소제목 로그)', async () => {
     const logs: string[] = [];
-    const noTradeoff = { ...GOOD_OUTLINE, sections: GOOD_OUTLINE.sections.filter((s) => s.role !== 'tradeoff') };
+    const noTradeoff = { ...GOOD_OUTLINE, sections: GOOD_OUTLINE.sections.map((s) => (s.role === 'intro' ? { ...s, role: 'concept', heading: '개념부터' } : s)) }; // 회복 불가 구조 위반(첫 섹션이 intro 아님)
     const lastBad = { ...GOOD_OUTLINE, title: BAD, sections: GOOD_OUTLINE.sections.map((s) => (s.role === 'tradeoff' ? { ...s, heading: '1. 모델 개요' } : s)) };
     let n = 0;
     const llm = mockLlm((m) => {
