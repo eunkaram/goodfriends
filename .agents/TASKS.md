@@ -37,7 +37,7 @@
 | ai-social-outline-structure | 개요 구조 위반(tradeoff·opinion 누락)으로 글 전체 폐기 방지 + 전개 틀 문구와 구조 규칙 충돌 정리 (재생성 검증 중 발견 2026-11-25) | 완료(2회차) | qa | .agents/qa/ai-social-outline-structure-2.md |
 | ai-social-title-review-recover | 최종 리뷰에서 제목만 위반(overstated 등)이면 글 폐기 대신 제목만 재생성 + 의견 표지 뒤 띄어쓰기 붙음("문서상으로는./include") 교정 (재생성 검증 중 발견 2026-11-26) | 완료(2회차) | qa | .agents/qa/ai-social-title-review-recover-2.md |
 | ai-social-heading-keep | 검수 단계 소제목 삭제·문장형 교체 방지(역할 절 소제목 재생성·기본 소제목), 소제목 되풀이 voice 문장 삭제 허용 (A3qiz17fMSw 후속 2026-11-26) | 완료(3회차) | qa | .agents/qa/ai-social-heading-keep-3.md |
-| ai-social-late-merge | 늦은 재진술 병합의 손실 오판(따르면·deprecated) 교정 + 보강 tradeoff 절의 한계 아닌 사실 문장 정리 (A3qiz17fMSw 후속 2026-11-26) | 대기 | qa | |
+| ai-social-late-merge | 늦은 재진술 병합의 손실 오판(따르면·deprecated) 교정 + 보강 tradeoff 절의 한계 아닌 사실 문장 정리 (A3qiz17fMSw 후속 2026-11-26) | 완료(4회차, Bryan 허용) | qa | .agents/qa/ai-social-late-merge-4.md |
 
 ## 작업 상세
 
