@@ -192,10 +192,34 @@ export function headingViolations(heading: string): string[] {
 export function tidyText(s: string): string {
   return s
     .replace(/[ \t]+/g, ' ')
-    .replace(/\s+([.,;:!?。，！？])/g, '$1')
+    // 구두점 앞 공백 제거. 단, 점이 경로·점 파일 꼴의 시작("./", "../", ".\", ".gitignore"처럼 점+영문 소문자)이면 공백을 지킨다(지우면 앞말에 붙는다)
+    .replace(/\s+([,;:!?。，！？]|\.(?!\.?\/|\\|[a-z]))/g, '$1')
     .replace(/([.!?])\1{1,}(?=\s|$)/g, '$1')
     .replace(/\s{2,}/g, ' ')
     .trim();
+}
+
+/** 의견 표지 기본 목록(스타일 표지가 없어도 붙음을 고친다) */
+const DEFAULT_OPINION_MARKERS = ['문서상으로는', '문서상으론', '자료상으로는'];
+
+/**
+ * 의견 표지 뒤에 공백 없이 다음 토큰이 붙은 것을 기계로 띄운다.
+ * - "표지./include" → "표지 ./include": 점이 경로("./", ".\")의 시작이면 점은 두고 띄운다
+ * - "표지. 다음"·"표지.다음" → "표지 다음": 표지 바로 뒤에 끼어든 마침표 제거
+ * - 문장 첫머리 표지에 글자·경로가 바로 붙으면("문서상으로는이") 띄운다
+ */
+export function fixOpinionMarkerGlue(text: string, markers: string[] = []): string {
+  let out = text;
+  const list = [...new Set([...markers, ...DEFAULT_OPINION_MARKERS].map((m) => m.trim()).filter(Boolean))];
+  for (const m of list) {
+    const e = m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(`(${e})\\s+\\.\\s+(?=[/\\\\])`, 'g'), '$1 .'); // 표지 . /include
+    out = out.replace(new RegExp(`(${e})\\.(?=[/\\\\])`, 'g'), '$1 .');
+    out = out.replace(new RegExp(`(${e})\\s+\\.\\s+(?=\\S)`, 'g'), '$1 '); // 표지 . 다음(떠 있는 마침표)
+    out = out.replace(new RegExp(`(${e})\\.\\s*(?=\\S)`, 'g'), '$1 ');
+    out = out.replace(new RegExp(`(^|[.!?]\\s+)(${e})(?=[\\p{L}\\p{N}./~])`, 'gu'), '$1$2 ');
+  }
+  return out;
 }
 
 const TERMINAL_RE = /[.!?…。！？][)"'”’」』\]]*$/;

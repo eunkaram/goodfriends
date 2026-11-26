@@ -78,3 +78,6 @@
 - 2026-11-25 ai-social-outline-structure: 재생성 검증(publish=false) 3회 중 2회 개요 tradeoff 누락 폐기·1회 deadline — Bryan 요청('모두 고쳐') 범위의 후속 수정, QA 최대 3회. START=2bc7968
 - 2026-11-25 ai-social-outline-structure: 1회차 FAIL — 보통 #1(회복 size 보정이 객체 동일성 비교로 항상 no-op, 3섹션 전부 long + tradeoff 누락이면 폐기). 낮음 #2~#4 함께 2회차.
 - 2026-11-25 ai-social-outline-structure: 2회차 PASS. 남은 낮음 1(handoff 미갱신)은 coder가 handoff만 고쳐 해소(코드 변경 없음, 오케스트레이터 확인). 3회차 불필요. 최종 1128 테스트·typecheck 통과.
+- 2026-11-26 ai-social-title-review-recover: Bryan '진행해, 끝나면 llama.cpp 글 다시 써서 올려줘' — 제목 리뷰 폐기 회복 + 의견 표지 붙음. QA 최대 3회. START=fa5408c
+- 2026-11-26 ai-social-title-review-recover: 1회차 PASS. 낮음 #1(tidyText 점 앞 공백 예외가 글자·숫자 전체로 넓음 — 경로·점 파일로 좁힘)·#2(표지와 점 사이 공백 형태)·#3(서식) 위해 2회차.
+- 2026-11-26 ai-social-title-review-recover: 2회차 PASS. 남은 낮음 2(붙은 점 파일 비대칭·'끝 .the' 공백 유지)는 QA도 '3회차 불필요'로 본 트레이드오프라 수용. 최종 1139 테스트·typecheck 통과.

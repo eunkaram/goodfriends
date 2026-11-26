@@ -35,6 +35,7 @@
 | ai-social-cross-repeat | 절 간 반복(수치·식별자 공유 쌍)·결론 사실 재진술·편집자 삭제 표식 처리(heading-echo·같은 출처 repeat) (t51RKIwn6Hk 후속 2026-11-25) | 완료(3회차) | qa | .agents/qa/ai-social-cross-repeat-3.md |
 | ai-social-meta-register | "문서를 보니 걸리는 점이 있습니다"형 리드 메타 삭제 + 남는 접속어(또한) 정리 + 편집자·수정 LLM 말투 보존 (t51RKIwn6Hk 후속 2026-11-25) | 완료(3회차) | qa | .agents/qa/ai-social-meta-register-3.md |
 | ai-social-outline-structure | 개요 구조 위반(tradeoff·opinion 누락)으로 글 전체 폐기 방지 + 전개 틀 문구와 구조 규칙 충돌 정리 (재생성 검증 중 발견 2026-11-25) | 완료(2회차) | qa | .agents/qa/ai-social-outline-structure-2.md |
+| ai-social-title-review-recover | 최종 리뷰에서 제목만 위반(overstated 등)이면 글 폐기 대신 제목만 재생성 + 의견 표지 뒤 띄어쓰기 붙음("문서상으로는./include") 교정 (재생성 검증 중 발견 2026-11-26) | 완료(2회차) | qa | .agents/qa/ai-social-title-review-recover-2.md |
 
 ## 작업 상세
 
@@ -147,3 +148,8 @@
 - 배경: 2bc7968 뒤 llama.cpp 재생성(publish=false) 3회 중 2회가 `outline-failed: 블로그 구조 위반: 장단점·한계·걸리는 점 섹션(role: tradeoff)이 필요하다`(3번 재시도 모두 같은 위반), 1회 deadline. gf-local frames=[steps, finding-log]이고 pickFrame은 topic URL 해시라 같은 주제는 늘 같은 틀. steps 틀 문구("1단계·2단계… → 막힐 만한 곳 '문제 1:' → 결론 2가지")에는 장단점·한계 단계가 없어 개요 규칙(tradeoff 필수)과 충돌하는 것으로 보인다(확인 필요).
 - 요구: (1) 원인 확인 — llama.cpp 주제가 어떤 틀을 받는지, 각 틀 문구가 tradeoff·opinion을 요구하는지 표로 handoff에. 틀 문구가 구조 규칙과 충돌하면 문구를 고쳐(예: steps의 "막힐 만한 곳"을 tradeoff 섹션으로 명시, 결론을 opinion으로) 모든 틀이 intro·tradeoff·opinion 역할과 맞게. (2) 회복 경로: 개요 재시도 끝에 남은 위반이 구조 위반 중 tradeoff/opinion 누락·opinion 위치뿐이면 글을 버리지 말고 개요를 살린다 — LLM 1회로 누락 섹션만 추가(원문 제약·주의 문장 후보와 카드 근거를 주고, 추가 섹션의 factIds도 validateOutline 검사), opinion 위치는 기계로 끝에 옮김. 재생성 후에도 위반이면 그때 폐기. 첫 시도부터 이 위반뿐이면 남은 재시도 대신 바로 회복(title-recover와 같은 방식, deadline 완화). (3) 개요 단계 로그(`[outline] 시도 N 실패`)가 실행 로그(콘솔)에 남는지 확인하고, 안 남으면 남게 한다(진단용). 호출 증가 산정을 handoff에.
 - 완료: 회귀 테스트 — tradeoff 누락만 남는 모킹에서 섹션 추가로 개요 통과, 추가도 위반이면 outline-failed, opinion이 마지막이 아니면 기계 이동, 모든 틀 문구가 tradeoff·opinion과 충돌하지 않음. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-title-review-recover
+- 배경: fa5408c 뒤 llama.cpp 재생성(publish=false, draft-1795675949607-2e7qwb, 본문 3572자)이 `"llama.cpp v1.0.0, 시맨틱 버저닝과 FP8 캐시로 달라진 로…": 제목: 리뷰어: overstated (출처는 'stronger foundation'·'significant milestone'… '달라진 기준점'으로 일반화·과장)`로 폐기. 본문은 멀쩡했고, 제목 거절로 dedup·편집자 단계 기록(review)이 비어 있다. 또 본문에 "문서상으로는./include 디렉터리의…"처럼 의견 표지(opinionMarkers "문서상으로는") 뒤 공백 없이 다음 토큰이 붙었다(마침표도 끼어 있음).
+- 요구: (1) 원인 확인 — 제목 리뷰어 판정이 어디서(verify.ts 평가 루프의 제목 문장 처리 등) 폐기 사유가 되는지, 왜 수정(fix) 라운드에서 제목이 고쳐지지 않는지. (2) 회복: 검수에서 남은 위반이 제목뿐이면(제목 기계 위반·리뷰어 unsupported/overstated) 글을 버리지 말고 제목만 LLM 1회 재생성(위반 사유·리뷰어 note·TITLE_RULES_TEXT·본문 소제목·근거 카드 주고), 새 제목을 titleViolations + 리뷰어(제목만) 재검토로 통과해야 채택; 실패하면 그때 폐기. 본문 문장은 건드리지 않고, 제목 위반 때문에 뒤 단계(dedup·편집자)가 건너뛰어지지 않게. 호출 산정 handoff에. (3) 의견 표지 붙음: 표지 삽입·생성 결과에서 "표지 + 마침표/문자" 붙음("문서상으로는./include", "문서상으로는이")을 기계로 "문서상으로는 ./include"처럼 띄우고 끼어든 마침표 제거 — 어디서 생기는지(compose·polish·편집자 등) 확인해 원인 쪽을 고친다. (4) 실측 문장 회귀 테스트.
+- 완료: 회귀 테스트 — 제목만 리뷰어 overstated인 모킹에서 제목 재생성으로 passed, 재생성도 위반이면 discarded, 제목 재생성 경로에서도 dedup·편집자 단계가 돈다, "문서상으로는./include" → "문서상으로는 ./include". `npm test`·`npm run typecheck` 통과.
