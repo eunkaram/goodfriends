@@ -106,3 +106,6 @@
 - 2026-11-26 ai-social-command-token: 1회차 PASS. 낮음 4(예고 정규식이 조건·결과 문장까지 삼킴·label:value 산문 묶음·전 출처 대조와 commandGrounded 불일치·한 단어 인라인 코드 미보존) 위해 2회차.
 - 2026-11-26 ai-social-command-token: 2회차 PASS. 남은 낮음 5 중 #1~#4(죽은 코드·버전/약어 명령 오인·예고 판정 주어 있는 사실 문장·틀린 주석) 마지막 3회차, #5(출처 목록 늘 수 있음)는 의도된 정합화로 수용.
 - 2026-11-26 ai-social-command-token: 3회차 PASS. 남은 낮음 3(KNOWN_CLI 밖 단어 명령 미보존·일반 낱말 CLI 겹침·주어 판정 범위) 수용 — 안전 방향·드묾. 최종 1280 테스트·typecheck 통과.
+- 2026-11-26 ai-social-fix-dup: 1회차 FAIL — 높음 #1(병합 거절 대안 drop이 applyDupCandidates 게이트에 막혀 미적용)·#2(회귀 테스트가 마침표 차이로 항상 참), 보통 #3(keywordRestates가 반대 주장 쌍도 중복 판정), 낮음 #4·#5 함께 2회차.
+- 2026-11-26 ai-social-fix-dup: 2회차 FAIL — 보통 #1(final 단계 호출부가 drop-only 결과 버림), 낮음 #2(drop 기록 kept가 지운 문장)·#3(반의어·시점 차이 쌍 오판)·#4(새 경로 테스트 없음) 함께 3회차(마지막).
+- 2026-11-26 ai-social-fix-dup: 3회차 PASS. 남은 낮음 2(근거 표식 있는 문장끼리 반복은 병합 거절 시 유지 — 범위 밖, drop의 trace 라벨 merged) 수용. 최종 1288 테스트·typecheck 통과.

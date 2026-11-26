@@ -650,6 +650,52 @@ const DUP_SHARED_MIN = 2;
 const ADJ_DUP_MIN_SHARED = 4;
 const ADJ_DUP_MIN_RATIO = 0.6;
 
+/** 핵심어 재진술 기준: 공유 어간 수·짧은 쪽 대비 비율 */
+const KW_RESTATE_MIN_SHARED = 4;
+const KW_RESTATE_MIN_RATIO = 0.5;
+/**
+ * 핵심어 재진술: 숫자 토큰이 같고 핵심어(dupKeywords, 한글은 앞 3글자 어간) 공유가 KW_RESTATE_MIN_SHARED개 이상이며 짧은 쪽 대비 KW_RESTATE_MIN_RATIO 이상인 쌍.
+ * 부정 표지가 갈려도 같은 사실일 수 있다 — "재시작하지 않으면 이전 바이너리가 계속 사용된다"와 "재시작할 때까지 이전 바이너리를 유지한다"처럼
+ * 같은 사실을 부정 조건과 "~까지"로 달리 쓴 쌍은 글자 2-gram(restatementScore)·claimsDiffer 기준으로는 서로 다른 주장으로 갈린다.
+ * 부정 차이는 무조건 무시하지 않고 극성을 검사한다(양보·대조 표지가 한쪽에만 있거나, 부정 표지가 한쪽에만 있는데 조건부 부정↔until 대응이 아니면 false).
+ * 지워질 문장이 이미 위반(근거 없음)이었던 수정문·근거 표식 없는 문장 쪽에만 쓰므로 오판의 비용은 그 문장 하나다.
+ */
+export function keywordRestates(a: string, b: string): boolean {
+  const na = numberTokens(a);
+  const nb = numberTokens(b);
+  if (na.length !== nb.length || na.some((v, i) => v !== nb[i])) return false;
+  // 극성 검사: 양보·대조("~해도 …그대로"·"반대로")는 한쪽에만 있으면 반대 주장이다. 부정 표지(않/못/없/아니)가 한쪽에만 있으면
+  // "~하지 않으면 … 계속/유지"(조건부 부정) ↔ "~할 때까지 … 유지"(until)처럼 같은 뜻 대응일 때만 같은 사실로 본다.
+  const concessive = (t: string) => /해도|하더라도|더라도|이어도|반대로/.test(t);
+  if (concessive(a) !== concessive(b)) return false;
+  const negMark = (t: string) => /않|못|없|아니/.test(t);
+  if (negMark(a) !== negMark(b)) {
+    const negCond = (t: string) => /않으면|않는\s?한|않을\s?경우|않다면/.test(t);
+    const until = (t: string) => /(?:때|전)까지/.test(t);
+    if (!((negMark(a) && negCond(a) && until(b)) || (negMark(b) && negCond(b) && until(a)))) return false;
+  }
+  // 반의어(많/적·늘/줄·크/작·빠르/느리·높/낮·증가/감소·추가/제거·활성/비활성)가 한쪽씩 갈리면 반대 주장이다
+  const ANTONYMS: [RegExp, RegExp][] = [[/많/, /적[게은다습]/], [/늘[어였]|늘다|늘어/, /줄[어였]|줄다|줄어/], [/크[게다고]|커/, /작[게다고은]|작아/], [/빠르|빨라/, /느리|느려/], [/높/, /낮/], [/증가/, /감소/], [/추가/, /제거/], [/(?<!비)활성/, /비활성/]];
+  for (const [x, y] of ANTONYMS) if ((x.test(a) && y.test(b) && !x.test(b) && !y.test(a)) || (x.test(b) && y.test(a) && !x.test(a) && !y.test(b))) return false;
+  // 시점·버전 차이(이번/이전/새/기존/예전 표지가 한쪽에만 있거나 서로 다름, 서로 다른 버전 토큰)는 다른 사실이다
+  const timeMarks = (t: string) => new Set(t.match(/이번|이전|기존|예전|새로운|새\s|신규|현재|과거/g) ?? []);
+  const ta = timeMarks(a);
+  const tb = timeMarks(b);
+  if (ta.size !== tb.size || [...ta].some((x) => !tb.has(x))) return false;
+  const vers = (t: string) => new Set(t.match(/v?\d+(?:\.\d+)+/gi)?.map((x) => x.toLowerCase().replace(/^v/, '')) ?? []);
+  const va = vers(a);
+  const vb = vers(b);
+  if (va.size !== vb.size || [...va].some((x) => !vb.has(x))) return false;
+  // 한글 낱말은 앞 3글자로 줄여 어미 차이("재시작하지"↔"재시작할")를 흡수한다
+  const stems = (t: string) => new Set([...dupKeywords(t)].map((k) => (/^[가-힣]{4,}$/.test(k) ? k.slice(0, 3) : k)));
+  const ka = stems(a);
+  const kb = stems(b);
+  if (ka.size === 0 || kb.size === 0) return false;
+  let shared = 0;
+  for (const k of ka) if (kb.has(k)) shared++;
+  return shared >= KW_RESTATE_MIN_SHARED && shared / Math.min(ka.size, kb.size) >= KW_RESTATE_MIN_RATIO;
+}
+
 export function parseDuplicateGroups(raw: string, n: number): number[][] | null {
   const data = parseJsonLoose(raw);
   const arr = Array.isArray(data) ? data : Array.isArray(data?.groups) ? data.groups : null;
@@ -1655,10 +1701,11 @@ async function applyFixes(
   merges: MergeGroup[] = [],
   /** 병합 시도(성공·거절)를 기록할 진단 기록과 단계 */
   traceTo?: { trace: DedupTrace; stage: 'section' | 'final' | 'voice' }
-): Promise<{ draft: Draft; fixes: FixRecord[]; merged: MergeRecord[] }> {
+): Promise<{ draft: Draft; fixes: FixRecord[]; merged: MergeRecord[]; /** 병합 거절 대안으로 지운 근거 표식 없는 재진술 문장(first=묶음 첫 문장) */ dropped: { first: string; kept: string; removed: string }[] }> {
   const next: Draft = JSON.parse(JSON.stringify(draft));
   const fixes: FixRecord[] = [];
   const merged: MergeRecord[] = [];
+  const dropped: { first: string; kept: string; removed: string }[] = [];
   const allowedSources = new Set(ctx.sources.map((_, i) => `S${i + 1}`));
   type SentUnit = Extract<UnitRef, { kind: 'sentence' }>;
   type Op = { unit: SentUnit; v?: Violation; pre?: { action: 'rewrite'; text: string } | { action: 'drop' }; group?: MergeGroup };
@@ -1741,6 +1788,20 @@ async function applyFixes(
           text = attached;
           missing = [];
           recovered = '한정어 부착';
+        }
+      }
+      // 결정적 대안(LLM 호출 없음): 거절 사유가 표현 차이(부정 조건↔"~까지"·이름)일 때, 근거 표식 없는 묶음 구성원이 표식 달린 구성원의 핵심어 재진술이면 표식 없는 쪽만 지운다.
+      // 표식 없는 문장은 근거를 확인할 수 없는 문장이라 지워도 근거 있는 정보는 잃지 않는다(병합이 거절돼 같은 사실이 연달아 남던 문제).
+      if (missing.length > 0) {
+        const unitsOf = [g.keeper, ...g.others];
+        const sentOf = (u: SentUnit) => draft.sections[u.s].paragraphs[u.p][u.q];
+        const marked = (u: SentUnit) => { const x = sentOf(u); return !!x && !x.code && (x.cardIds.length > 0 || !!x.srcIds?.length); };
+        const anchors = unitsOf.filter(marked);
+        const drops = unitsOf.filter((u) => { const x = sentOf(u); return !!x && !x.code && !marked(u) && anchors.some((a) => keywordRestates(sentOf(a).text, x.text)); });
+        if (anchors.length > 0 && drops.length > 0) {
+          for (const u of drops) { ops.push({ unit: u, pre: { action: 'drop' }, group: g }); dropped.push({ first: g.texts[0], kept: sentOf(anchors.find((a) => keywordRestates(sentOf(a).text, sentOf(u).text)) ?? anchors[0]).text, removed: sentOf(u).text }); }
+          note('merged', `병합문이 정보를 빠뜨려 거절(${missing.join(' / ')}) → 근거 표식 없는 재진술 문장만 삭제(표식 있는 문장이 같은 사실을 담음)`);
+          continue;
         }
       }
       if (missing.length > 0) {
@@ -1835,6 +1896,8 @@ async function applyFixes(
         // 글 전체의 다른 문장과 사실상 같은 문장이면 넣지 않는다.
         const others = next.sections.flatMap((sec, si) => sec.paragraphs.flatMap((para, pi) => para.filter((_, qi) => !(si === s && pi === p && qi === q)))).map((x) => x.text);
         replacement = replacement.filter((r, ri) => !others.some((o) => isNearDuplicate(o, r.text, REWRITE_DUPLICATE_THRESHOLD)) && !replacement.slice(0, ri).some((x) => isNearDuplicate(x.text, r.text, REWRITE_DUPLICATE_THRESHOLD)));
+        // 부정 조건 ↔ "~까지"처럼 표현만 다른 같은 사실(핵심어 재진술)도 글 안에 이미 있으면 넣지 않는다 — 수정문이 바로 옆 문단 문장의 되풀이가 되는 것을 막는다(pfDlGcIHonQ: "자료에서는 업데이트 후 서버를 재시작하지 않으면 이전 바이너리가 계속 사용된다고 안내합니다" ↔ "…재시작할 때까지 이전 바이너리를 유지합니다")
+        replacement = replacement.filter((r) => r.code || !others.some((o) => keywordRestates(o, r.text)));
       }
       // 새로 쓴 문장의 끝맺음이 코드 register와 다르면(옛 tone이 낀 "~제공됨" 등) 그 자리에서 교정하고, 못 고치면 이 수정을 버린다(원래 문장은 재평가에서 다시 걸린다)
       if (style) {
@@ -1889,7 +1952,7 @@ async function applyFixes(
   next.sections = next.sections
     .map((sec) => ({ ...sec, paragraphs: splitLongParagraphs(sec.paragraphs.filter((para) => para.length > 0)) }))
     .filter((sec) => sec.paragraphs.length > 0);
-  return { draft: next, fixes, merged };
+  return { draft: next, fixes, merged, dropped };
 }
 
 // ── 문맥 이음(가지치기 뒤) ──────────────────────────────────────────
@@ -2673,7 +2736,7 @@ function leavesDangling(sec: Draft['sections'][number], u: { p: number; q: numbe
 
 /**
  * 절 안 재진술 후보: 같은 절의 명령·코드 줄이 아닌 문장 쌍(명령 줄·코드 줄을 사이에 둔 앞뒤 문장 포함)을 글자 2-gram 포함도·Dice로 비교한다(restatementScore, 기준은 quality.ts RESTATE_*).
- * 뒤 문장마다 점수가 가장 높은 앞 문장 하나를 후보로 낸다(지워질 쪽은 뒤 문장이 기본, 지우면 지시어 시작 문장이 남는 경우만 앞 문장). 숫자·부정 표지가 다른 쌍은(claimsDiffer) 서로 다른 주장이라 뺀다.
+ * 뒤 문장마다 점수가 가장 높은 앞 문장 하나를 후보로 낸다(지워질 쪽은 뒤 문장이 기본, 지우면 지시어 시작 문장이 남는 경우만 앞 문장). 숫자·부정 표지가 다른 쌍은(claimsDiffer) 서로 다른 주장이라 뺀다(단 부정 표지만 다르고 keywordRestates가 같은 사실 대응으로 보는 쌍은 후보로 올린다).
  * VoiceDupCandidate 형태를 쓰므로 voice 재진술 정리의 판정·적용 경로(applyDupCandidates)를 그대로 재사용한다(shared=겹친 2-gram 수, ratio=포함도).
  */
 export function sectionRestatementCandidates(draft: Draft): VoiceDupCandidate[] {
@@ -2688,8 +2751,10 @@ export function sectionRestatementCandidates(draft: Draft): VoiceDupCandidate[] 
         if (!sc.candidate || claimsDiffer(units[i].text, units[j].text)) {
           // 세부(숫자·식별자)를 되풀이하되 한쪽에만 버전 번호가 더 붙은 쌍은 앵커 기준으로 후보에 올린다
           const an = anchoredRestatement(units[i].text, units[j].text);
-          if (!an.candidate) continue;
-          sc = { ...sc, overlap: an.overlap, shared: an.shared, candidate: true };
+          if (an.candidate) sc = { ...sc, overlap: an.overlap, shared: an.shared, candidate: true };
+          // 부정 표지만 달라 갈린 쌍(부정 조건↔"~까지"처럼 표현만 다른 같은 사실, 핵심어 재진술·숫자 동일)도 후보로 올린다 — 삭제·병합 여부는 LLM 판정·기존 검사가 정한다
+          else if (claimsDiffer(units[i].text, units[j].text) && keywordRestates(units[i].text, units[j].text)) sc = { ...sc, overlap: Math.max(sc.overlap, 0.01), shared: Math.max(sc.shared, 1), candidate: true };
+          else continue;
         }
         if (!best || sc.overlap > best.overlap) best = { i, overlap: sc.overlap, shared: sc.shared };
       }
@@ -2959,14 +3024,23 @@ async function applyDupCandidates(
     const mergeTraceFrom = review.dedupTrace?.merges.length ?? 0;
     const fixed = await applyFixes(tagged, [], cards, persona, deps, false, style, ctx, groups, review.dedupTrace ? { trace: review.dedupTrace, stage: opts.stage } : undefined);
     const groupList = [...mergeByKeeper.values()];
-    const setGroup = (g: typeof groupList[number], outcome: 'merged' | 'reverted' | 'merge-rejected', why?: string) => { for (const i of g.idxs) outcomes.set(i, { outcome, ...(why ? { why } : {}) }); };
+    const setGroup = (g: typeof groupList[number], outcome: 'merged' | 'reverted' | 'merge-rejected' | 'deleted', why?: string) => { for (const i of g.idxs) outcomes.set(i, { outcome, ...(why ? { why } : {}) }); };
     // 병합문 검사(applyFixes)에서 거절된 묶음: 거절 사유를 기록한다
     const mergedFirst = new Set(fixed.merged.map((m) => m.members[0]));
+    const droppedFirst = new Set(fixed.dropped.map((d) => d.first));
     for (const g of groupList) {
-      if (mergedFirst.has(textAt(g.keeper))) continue;
+      if (mergedFirst.has(textAt(g.keeper)) || droppedFirst.has(textAt(g.keeper))) continue;
       const rej = review.dedupTrace?.merges.slice(mergeTraceFrom).find((m) => m.result === 'rejected' && m.members[0] === textAt(g.keeper));
       setGroup(g, 'merge-rejected', rej?.reason ?? '병합문을 받지 못함');
       if (rej?.candidates) for (const i of g.idxs) { const j = vt.judged?.[i]; if (j) j.candidates = rej.candidates; }
+    }
+    // 병합 거절 대안으로 표식 없는 재진술만 지운 묶음: 남는 문장이 바뀌지 않아 재평가 없이 적용한다(병합이 함께 있으면 아래 재평가·되돌림에 같이 묶인다)
+    const applyDropped = () => { for (const g of groupList) if (droppedFirst.has(textAt(g.keeper))) setGroup(g, 'deleted', '병합 거절 → 근거 표식 없는 재진술 문장만 삭제'); };
+    if (fixed.merged.length === 0 && fixed.dropped.length > 0) {
+      cur = fixed.draft;
+      review.fixes.push(...fixed.fixes);
+      for (const d of fixed.dropped) records.push({ action: 'delete', kept: d.kept, removed: d.removed });
+      applyDropped();
     }
     if (fixed.merged.length > 0) {
       const lostMarks = opts.keepMarks ? markersLost(draft, fixed.draft) : [];
@@ -2988,13 +3062,16 @@ async function applyDupCandidates(
         review.fixes.push(...fixed.fixes);
         review.merges = [...(review.merges ?? []), ...fixed.merged];
         for (const m of fixed.merged) records.push(m.trimmed ? { action: 'merge', kept: m.members[0], removed: `${m.members[1]} → ${m.merged}` } : { action: 'merge', kept: m.merged, removed: m.members.slice(1).join(' / ') });
+        for (const d of fixed.dropped) records.push({ action: 'delete', kept: d.kept, removed: d.removed });
+        applyDropped();
         for (const g of groupList) if (mergedFirst.has(textAt(g.keeper))) setGroup(g, 'merged', ignored > 0 ? `병합과 무관한 기존 문장·제목 위반 ${ignored}건은 판단에서 제외` : undefined);
       } else {
         deps.log?.('[verify] 재진술 병합문이 재평가를 통과하지 못해 병합을 되돌림(원 문장 유지)');
         const detail = blocking.map((v) => `"${v.text.slice(0, 40)}" ${v.reasons.join('; ').slice(0, 160)}`).slice(0, 3).join(' | ');
         const why = lostMarks.length > 0 ? `병합문이 근거 표식을 잃음: ${lostMarks.join(',')}` : dupOfExisting.length > 0 && blocking.length === 0 ? `병합문이 병합 대상이 아닌 기존 문장과 같은 텍스트(중복 생성): ${dupOfExisting[0].slice(0, 60)}` : `병합문이 재평가(리뷰어·원문 대조)를 통과하지 못함: ${detail}`;
         for (const m of fixed.merged) review.dedupTrace?.merges.push({ stage: opts.stage, members: m.members, result: 'reverted', reason: why });
-        for (const g of groupList) if (mergedFirst.has(textAt(g.keeper))) setGroup(g, 'reverted', why);
+        for (const d of fixed.dropped) review.dedupTrace?.merges.push({ stage: opts.stage, members: [d.first, d.removed], result: 'reverted', reason: why });
+        for (const g of groupList) if (mergedFirst.has(textAt(g.keeper)) || droppedFirst.has(textAt(g.keeper))) setGroup(g, 'reverted', why);
       }
     }
   }
@@ -4791,6 +4868,10 @@ export async function verifyDraft(
   // 2) 평가(원문 전체 대조) → 3) 위반을 고쳐 쓰기(최대 MAX_REWRITE_ROUNDS회, 매번 재판정) + 같은 사실 병합
   //    → 4) 그래도 남은 위반 문장만 가지치기(삭제). 가지치기 뒤 남는 문장은 모두 "그 모습 그대로" 직전 평가를 통과한 것이다(제목 위반이 남으면 폐기).
   //    5) 삭제로 문맥이 끊긴 문단은 다시 이어 쓰고 재평가한다(실패하면 그 문단 삭제). 6) 의견·한계 섹션이 비면 원문 근거로 보강.
+  /** 병합 거절 대안으로 지운 표식 없는 재진술 문장을 voiceDedup에 기록(section·final 호출부 공통, 본문 반영은 applyFixes가 한다) */
+  const recordDrops = (dropped: { kept: string; removed: string }[]) => {
+    if (dropped.length > 0) review.voiceDedup = [...(review.voiceDedup ?? []), ...dropped.map((d) => ({ action: 'delete' as const, kept: d.kept, removed: d.removed }))];
+  };
   let result: EvalResult;
   try {
     const evalOpts = { style, sources: bundle.sources, sectionDedup: true, trace };
@@ -4804,8 +4885,9 @@ export async function verifyDraft(
       draft = fixed.draft;
       review.fixes.push(...fixed.fixes);
       if (fixed.merged.length > 0) review.merges = [...(review.merges ?? []), ...fixed.merged];
+      recordDrops(fixed.dropped);
       if (draft.sections.length === 0) return discard(['수정 후 본문이 비었다']);
-      if (fixed.fixes.length === 0 && fixed.merged.length === 0 && result.violations.length === 0) break; // 병합만 남았는데 병합이 안 됐으면 같은 평가를 되풀이하지 않는다
+      if (fixed.fixes.length === 0 && fixed.merged.length === 0 && fixed.dropped.length === 0 && result.violations.length === 0) break; // 병합만 남았는데 병합이 안 됐으면 같은 평가를 되풀이하지 않는다
       result = await evaluate(draft, cards, deps, evalOpts);
       review.rounds++;
       review.sentences = result.sentences;
@@ -4816,11 +4898,12 @@ export async function verifyDraft(
     // (처음 평가에서 위반이 있어 묶이지 못한 문장이 고쳐진 뒤에야 중복으로 드러나는 경우: 연속 두 문장 되풀이)
     if (result.merges.length > 0) {
       const fixed = await applyFixes(draft, [], cards, persona, deps, false, style, ctx, result.merges, { trace, stage: 'final' });
-      if (fixed.merged.length > 0) {
-        const before = { draft, result, fixes: review.fixes.length, merges: review.merges, sentences: review.sentences, factStats };
+      if (fixed.merged.length > 0 || fixed.dropped.length > 0) {
+        const before = { draft, result, fixes: review.fixes.length, merges: review.merges, voiceDedup: review.voiceDedup, sentences: review.sentences, factStats };
         draft = fixed.draft;
         review.fixes.push(...fixed.fixes);
         review.merges = [...(review.merges ?? []), ...fixed.merged];
+        recordDrops(fixed.dropped);
         result = await evaluate(draft, cards, deps, { ...evalOpts, sectionDedup: false });
         review.rounds++;
         review.sentences = result.sentences;
@@ -4833,10 +4916,12 @@ export async function verifyDraft(
           result = before.result;
           review.fixes.length = before.fixes;
           review.merges = before.merges;
+          review.voiceDedup = before.voiceDedup;
           review.sentences = before.sentences;
           factStats = before.factStats;
           deps.log?.('[verify] 병합문이 재평가를 통과하지 못해 병합을 되돌림(원 문장 유지)');
           for (const m of fixed.merged) trace.merges.push({ stage: 'final', members: m.members, result: 'reverted', reason: '병합문이 재평가(리뷰어·원문 대조)를 통과하지 못함' });
+          for (const d of fixed.dropped) trace.merges.push({ stage: 'final', members: [d.first, d.removed], result: 'reverted', reason: '병합문이 재평가(리뷰어·원문 대조)를 통과하지 못함' });
         }
       }
     }

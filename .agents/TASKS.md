@@ -42,7 +42,7 @@
 | ai-social-setting-repeat | 절 간 같은 설정값 반복(--block-size 16→64, ROCm 7.2→10.0) 미검출 원인 수정 (cS9c40pwXwc 후속 2026-11-26) | 완료(3회차) | qa | .agents/qa/ai-social-setting-repeat-3.md |
 | ai-social-context-fragment | 산문 속 명령 조각 문장 정리 + 전제 잃은 문장(맥락 손실) 처리 (cS9c40pwXwc 후속 2026-11-26) | 완료(3회차) | qa | .agents/qa/ai-social-context-fragment-3.md |
 | ai-social-command-token | 명령·태그 토큰 오분리('12b-mlx'→'b-mlx')로 원문에 있는 코드 줄이 삭제되고 예고 문장만 남는 문제 (pfDlGcIHonQ 후속 2026-11-26) | 완료(3회차) | qa | .agents/qa/ai-social-command-token-3.md |
-| ai-social-fix-dup | 수정(fix) 결과가 글의 다른 문장과 같은 내용이 되어 인접 중복이 생기는 문제 (pfDlGcIHonQ 후속 2026-11-26) | 대기 | qa | |
+| ai-social-fix-dup | 수정(fix) 결과가 글의 다른 문장과 같은 내용이 되어 인접 중복이 생기는 문제 (pfDlGcIHonQ 후속 2026-11-26) | 완료(3회차) | qa | .agents/qa/ai-social-fix-dup-3.md |
 | ai-social-voice-meta | 근거 없는 빈 voice·메타 문장 정리(편집자 meta 삭제 거절 완화, 남의 경향 일반화 판정, 단독 '참고로 …언급합니다') (pfDlGcIHonQ 후속 2026-11-26) | 대기 | qa | |
 
 ## 작업 상세
