@@ -38,6 +38,9 @@
 | ai-social-title-review-recover | 최종 리뷰에서 제목만 위반(overstated 등)이면 글 폐기 대신 제목만 재생성 + 의견 표지 뒤 띄어쓰기 붙음("문서상으로는./include") 교정 (재생성 검증 중 발견 2026-11-26) | 완료(2회차) | qa | .agents/qa/ai-social-title-review-recover-2.md |
 | ai-social-heading-keep | 검수 단계 소제목 삭제·문장형 교체 방지(역할 절 소제목 재생성·기본 소제목), 소제목 되풀이 voice 문장 삭제 허용 (A3qiz17fMSw 후속 2026-11-26) | 완료(3회차) | qa | .agents/qa/ai-social-heading-keep-3.md |
 | ai-social-late-merge | 늦은 재진술 병합의 손실 오판(따르면·deprecated) 교정 + 보강 tradeoff 절의 한계 아닌 사실 문장 정리 (A3qiz17fMSw 후속 2026-11-26) | 완료(4회차, Bryan 허용) | qa | .agents/qa/ai-social-late-merge-4.md |
+| ai-social-tense-distort | 이전 값·기본값을 현재로 쓴 사실 왜곡 판정(리뷰어 note '이전/기존'·원문 시제 대조) (cS9c40pwXwc 후속 2026-11-26) | 완료(4회차, Bryan 허용) | qa | .agents/qa/ai-social-tense-distort-4.md |
+| ai-social-setting-repeat | 절 간 같은 설정값 반복(--block-size 16→64, ROCm 7.2→10.0) 미검출 원인 수정 (cS9c40pwXwc 후속 2026-11-26) | 대기 | qa | |
+| ai-social-context-fragment | 산문 속 명령 조각 문장 정리 + 전제 잃은 문장(맥락 손실) 처리 (cS9c40pwXwc 후속 2026-11-26) | 대기 | qa | |
 
 ## 작업 상세
 
@@ -165,3 +168,18 @@
 - 배경: A3qiz17fMSw. restateLate가 "API 측면에서는 llama.h에서 llama_set_warmup, 35개의 더 이상 사용되지 않는 함수, defrag_thold 및 --defrag-thold가 제거되었습니다."(서버 절) ↔ "릴리스 노트에 따르면 35개의 deprecated 함수와 llama_set_warmup이 제거되었고, 이미지·오디오 코드가 mtmd로 통합되었습니다."(보강된 tradeoff 절) 쌍을 merge로 판정했지만 `merge-rejected: 병합문이 원 문장의 정보를 빠뜨림: 부정 "않는" / 조건 "따르면"`으로 두 문장이 다 남음. 또 다른 쌍(MoE expert CPU 경로)도 `이름 "MoE"` 손실로 거절. 그리고 review.reinforced=["tradeoff"] 보강으로 생긴 tradeoff 절에 한계가 아닌 사실 "CI 인프라 측면에서는 HF Buckets 및 HF Jobs를 사용해 … 용량을 확장하고 있습니다."가 끼어 있음.
 - 요구: (1) mergeLosses/lostQualifiers 오판 교정 — "~에 따르면/~에 의하면/~에서는" 같은 출처 표기는 조건이 아님, "더 이상 사용되지 않는(deprecated)"처럼 용어 대응으로 표현이 바뀐 부정은 손실 아님(대응 표: deprecated↔더 이상 사용되지 않는/폐기된 등 작은 결정 표), 이름이 병합문에 남아 있거나 다른 형태(대소문자·한영)로 있으면 손실 아님 — 원인을 실측 병합문으로 확인 후 고친다. (2) restateLate merge가 손실로 거절되면 손실 사유를 주고 1회 재병합, 그래도 거절이면 뒤 문장에서 앞 문장에 이미 있는 부분만 뺀 축약(뒤 문장 고유 정보 "이미지·오디오 코드가 mtmd로 통합" 보존)을 시도하거나 원문 유지 — 어느 경우든 정보 손실 없이. (3) 보강(reinforce) tradeoff 절 생성 프롬프트에 "각 문장은 한계·비용·주의·불확실성을 말할 것, 다른 절에 이미 나온 사실 재진술 금지"를 넣고, 보강 결과 중 한계·주의 신호가 없는 단순 사실 문장(CI 문장 류)은 버린다(역할 보호: 절 voice가 0이 되면 유지). (4) 실측 문장 회귀 테스트.
 - 완료: 회귀 테스트 — 35개 함수 쌍이 병합/축약돼 1회만 남고 mtmd 정보 보존, '따르면'·'않는'(deprecated) 손실 오판 없음, 진짜 조건·부정 손실은 계속 거절, 보강 tradeoff에서 CI 문장류 제거·한계 문장 유지. 호출 산정 handoff. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-tense-distort
+- 배경: cS9c40pwXwc(draft-1795724857333-c70366, gf-local, vLLM v0.34.0). 본문 "이 과정에서 gpu_memory_utilization 기본값 0.92로 설정해 추정 오차를 흡수할 8%의 여유 공간을 남겼습니다."는 원문이 **이전** 기본값(0.92, 8% 여유)을 말한 것인데 현재 동작처럼 씀. 도입부 "gpu_memory_utilization 기본값이 1.0으로 변경"과 모순. 리뷰어 판정은 supported, cardIds [], note "S3 원문이 이전 기본값 0.92와 8% 여유 공간을 직접 서술" — note 자체가 '이전'이라 했는데 통과.
+- 요구: (1) 원인 확인: 이 문장이 어디서 생겼는지(compose·병합·수정), 왜 마커 없는 factual 문장이 supported로 통과했는지. (2) 시제·시점 왜곡 판정: 리뷰어 note/원문 quote가 이전·기존·예전·previously·was·used to·before·old default 등 과거 상태를 가리키는데 문장은 과거 표지(이전·기존·예전·원래·~였던) 없이 현재·새 동작으로 서술하면 distorted(수정 경로로 "이전에는 ~였습니다"처럼 고치거나 삭제). 기계 판정(리뷰어 note 신호어 + 문장 시점 표지 부재) 우선, 리뷰어 프롬프트에도 "이전 값과 새 값의 시점 구분" 규칙 추가. (3) 같은 설정 이름에 글 안에서 서로 다른 기본값을 현재로 말하는 문장 쌍(예: '기본값이 1.0' ↔ '기본값 0.92로 설정')을 기계로 찾아 리뷰 위반으로(시점 표지 있으면 통과). (4) 실측 문장 회귀 테스트.
+- 완료: 회귀 테스트 — 실측 0.92 문장이 distorted로 걸려 고쳐지거나 삭제, '이전 기본값은 0.92였습니다'는 통과, 같은 설정 다른 기본값 현재형 쌍 검출, 시점 표지 있으면 통과. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-setting-repeat
+- 배경: cS9c40pwXwc. (a) "문제 1" 절 끝 "vLLM 0.34.0에서는 기본 --block-size가 16에서 64 토큰으로 증가했으며, Prefix Caching은 전체 블록만 재사용하므로 40-token 시스템 프롬프트처럼 짧은 공유 접두어는 64 토큰 블록에서 재사용되지 않습니다." ↔ 바로 다음 "문제 2: Block Size 변경과 Prefix Caching" 첫 문장 "--block-size 기본값이 16에서 64로 변경되었습니다." (b) 설치 절 "ROCm 7.2 이미지는 제거되었으므로 ROCm 10.0 아티팩트로 이동해야 합니다." ↔ 문제 3 "ROCm 7.2 이미지 제거로 AMD 환경에서는 ROCm 10.0으로 업그레이드가 필수입니다." 드문 토큰(--block-size·16·64 / ROCm 7.2·10.0)을 2개 이상 공유하는데 절 간 재진술 후보로 처리되지 않음(review.dedupTrace.restate/restateLate 확인).
+- 요구: (1) 원인 확인(후보 선정·예산 트림·판정·적용 중 어디서 빠졌는지, 병합으로 뒤늦게 생긴 문장인지). (2) 고친다: 이런 쌍은 뒤 문장(또는 해당 주제를 소제목으로 가진 절이 있으면 그 절이 아닌 쪽)을 삭제·병합, 고유 정보(AMD 환경·업그레이드 필수 등)는 보존. 주제 절(소제목에 그 설정 이름이 있는 절)에 정보를 모으는 쪽을 우선. (3) 실측 문장 회귀 테스트.
+- 완료: 회귀 테스트 — block-size 쌍·ROCm 쌍이 각 1회만 남고 고유 정보 보존, 무관한 쌍(같은 수치만 공유) 오탐 없음. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-context-fragment
+- 배경: cS9c40pwXwc. (a) 설치 절 "vLLM 0.34.0은 Apache 2.0 라이선스로 PyPI에서 제공됩니다. <pip 설치 명령 조각(-U vllm)>. 특정 버전 고정 시에는 아래 명령을 사용합니다." — 셸 명령이 산문 문장으로 끼어 있음(실측 body 참고). (b) "전용 추론 GPU에서는 데스크톱 그래픽 카드가 데스크톱을 구동할 때 발생하는 메모리 가변성을 피할 수 있습니다." — 원문 전제("데스크톱도 구동하는 GPU는 워밍업 중 가용 메모리가 적어 캐시가 작아질 수 있다")가 글에 없어 무엇을 피하는지 알 수 없음. (c) "16 토큰 블록 크기에서는 같은 프롬프트에서 32 토큰을 재사용할 수 있습니다." — 40-token 예시가 앞 절로 병합돼 분리되며 맥락을 잃음.
+- 요구: (1) 산문 속 명령 조각(문장 전체가 셸 명령·코드 형태, 한국어 서술 없음)을 기계로 찾아 코드 줄($ 접두 줄)로 분리하거나, 같은 명령이 이미 코드 줄로 있으면 삭제. (2) 맥락 손실: 지시·대조 전제가 필요한 문장(비교 대상·원인이 빠진 문장)이 원문 카드의 전제 문장 없이 남으면 — 같은 카드 근거로 전제를 앞에 보충(LLM 1회 병합, 기존 mergeLosses·재검증)하거나 삭제. 병합·이동 단계(restateLate 등)가 예시를 옮겨 뒤에 남은 문장의 지시 대상이 사라지면 orphan으로 표시해 기존 repairOrphans 경로로. 원인(어느 단계에서 전제가 빠졌는지) 확인. (3) 실측 문장 회귀 테스트.
+- 완료: 회귀 테스트 — 명령 조각이 코드 줄로 분리/중복 삭제, 데스크톱 GPU 문장은 전제 보충 또는 삭제, 32 토큰 문장은 예시와 함께 남거나 정리됨, 정상 문장 영향 없음. `npm test`·`npm run typecheck` 통과.
