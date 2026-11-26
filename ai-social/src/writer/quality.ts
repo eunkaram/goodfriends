@@ -436,17 +436,57 @@ function actionOpposed(a: string, b: string): boolean {
   const rem = (x: string) => /제거|삭제|폐지|중단|사라/.test(x);
   return (add(a) && !rem(a) && rem(b) && !add(b)) || (add(b) && !rem(b) && rem(a) && !add(a));
 }
-export function crossAnchoredRestatement(a: string, b: string): { candidate: boolean; shared: number } {
+/**
+ * 설정 앵커 공유: 드문 토큰(rareTokens)으로는 1개뿐인 "같은 설정의 같은 값 변경" 쌍을 잡는다.
+ * (a) 같은 플래그(--block-size)를 공유하고 숫자(16·64)를 2개 이상 공유하거나, (b) "이름 버전"(ROCm 7.2·ROCm 10.0)을 2개 이상 공유할 때만.
+ * 수치만 같고 플래그·이름이 다른 쌍은 해당하지 않는다. keys는 소제목 대조용 이름(blocksize·rocm).
+ */
+export function settingAnchorShared(a: string, b: string): { shared: number; keys: string[] } {
+  const flags = (s: string) => new Set([...identifierTokens(s)].filter((t) => t.startsWith('--')));
+  const fa = flags(a);
+  const sharedFlags = [...flags(b)].filter((t) => fa.has(t));
+  const nb = new Set(numberTokens(b));
+  const sharedNums = [...new Set(numberTokens(a))].filter((x) => nb.has(x));
+  const keys = new Set<string>();
+  let shared = 0;
+  if (sharedFlags.length >= 1 && sharedNums.length >= 2) {
+    shared = sharedFlags.length + sharedNums.length;
+    for (const f of sharedFlags) keys.add(f.replace(/[^a-z0-9]/g, ''));
+  }
+  const vers = (s: string) => {
+    const m = new Map<string, string>();
+    for (const x of s.normalize('NFKC').matchAll(/(?<![A-Za-z0-9._-])([A-Za-z][A-Za-z0-9]{1,})\s?v?(\d+(?:\.\d+)+)(?![\d.])/g)) m.set(`${x[1].toLowerCase()} ${x[2]}`, x[1].toLowerCase());
+    return m;
+  };
+  const va = vers(a);
+  const sv = [...vers(b)].filter(([t]) => va.has(t));
+  if (sv.length >= 2 && sv.length > shared) {
+    shared = sv.length;
+    for (const [, n] of sv) keys.add(n);
+  }
+  return { shared, keys: shared > 0 ? [...keys] : [] };
+}
+
+export function crossAnchoredRestatement(a: string, b: string, opts: { settings?: boolean } = {}): { candidate: boolean; shared: number } {
   const ra = rareTokens(a);
   const rb = rareTokens(b);
-  const shared = [...ra].filter((x) => rb.has(x)).length;
-  if (shared < 2) return { candidate: false, shared };
+  let shared = [...ra].filter((x) => rb.has(x)).length;
+  let viaSetting = false;
+  if (shared < 2) {
+    // 설정 앵커 확장은 절 간 후보 선정(opts.settings)에만 쓴다 — restatesAnyOf·planFactMoves 같은 다른 호출부 동작은 그대로
+    if (!opts.settings) return { candidate: false, shared };
+    const st = settingAnchorShared(a, b);
+    if (st.shared < 2) return { candidate: false, shared };
+    shared = st.shared;
+    viaSetting = true;
+  }
   const na = new Set(numberTokens(a));
   const nb = new Set(numberTokens(b));
   const sub = (x: Set<string>, y: Set<string>) => [...x].every((v) => y.has(v));
   if (!sub(na, nb) && !sub(nb, na)) return { candidate: false, shared };
   const noDeprecated = (x: string) => x.replace(/(?:더\s*이상\s*)?사용되지\s*않는/g, '비권장');
-  if (possibilityOpposed(a, b) || hasNegation(noDeprecated(a)) !== hasNegation(noDeprecated(b))) return { candidate: false, shared };
+  // 설정 앵커 쌍은 한쪽이 값 변경에 결과 서술("~재사용되지 않습니다")을 덧붙인 복합문일 수 있어 부정 유무 차이는 보지 않는다(판정·병합 손실 검사가 걸러낸다)
+  if (possibilityOpposed(a, b) || (!viaSetting && hasNegation(noDeprecated(a)) !== hasNegation(noDeprecated(b)))) return { candidate: false, shared };
   if (actionOpposed(a, b)) return { candidate: false, shared };
   return { candidate: true, shared };
 }

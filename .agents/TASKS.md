@@ -39,7 +39,7 @@
 | ai-social-heading-keep | 검수 단계 소제목 삭제·문장형 교체 방지(역할 절 소제목 재생성·기본 소제목), 소제목 되풀이 voice 문장 삭제 허용 (A3qiz17fMSw 후속 2026-11-26) | 완료(3회차) | qa | .agents/qa/ai-social-heading-keep-3.md |
 | ai-social-late-merge | 늦은 재진술 병합의 손실 오판(따르면·deprecated) 교정 + 보강 tradeoff 절의 한계 아닌 사실 문장 정리 (A3qiz17fMSw 후속 2026-11-26) | 완료(4회차, Bryan 허용) | qa | .agents/qa/ai-social-late-merge-4.md |
 | ai-social-tense-distort | 이전 값·기본값을 현재로 쓴 사실 왜곡 판정(리뷰어 note '이전/기존'·원문 시제 대조) (cS9c40pwXwc 후속 2026-11-26) | 완료(4회차, Bryan 허용) | qa | .agents/qa/ai-social-tense-distort-4.md |
-| ai-social-setting-repeat | 절 간 같은 설정값 반복(--block-size 16→64, ROCm 7.2→10.0) 미검출 원인 수정 (cS9c40pwXwc 후속 2026-11-26) | 대기 | qa | |
+| ai-social-setting-repeat | 절 간 같은 설정값 반복(--block-size 16→64, ROCm 7.2→10.0) 미검출 원인 수정 (cS9c40pwXwc 후속 2026-11-26) | 완료(3회차) | qa | .agents/qa/ai-social-setting-repeat-3.md |
 | ai-social-context-fragment | 산문 속 명령 조각 문장 정리 + 전제 잃은 문장(맥락 손실) 처리 (cS9c40pwXwc 후속 2026-11-26) | 대기 | qa | |
 
 ## 작업 상세
