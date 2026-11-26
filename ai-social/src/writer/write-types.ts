@@ -195,6 +195,10 @@ export interface DraftSentence {
   orphaned?: boolean;
   /** 내부 표식: 섹션 첫 문장이 지워져 이 문장이 새 첫 문장이 됨(지시어 여부와 무관하게 이음 대상). */
   orphanFirst?: boolean;
+  /** 내부 표식: 앞 문장이 지워졌지만(orphaned) 이음에 실패하면 문단 전체가 아니라 이 문장만 지우는 "문장 단위" 이음 대상(전제 보충 실패 삭제). */
+  orphanSoft?: boolean;
+  /** 내부 표식: "같은 프롬프트"처럼 가리키던 앞 예시 문장이 병합·이동으로 글 앞부분에서 사라진 문장(문맥 이음 대상). 값은 명사와 옛 앞 문장. verify가 이음 단계 뒤에 지운다. */
+  lostReferent?: { noun: string; antecedent: string };
   /** 내부 표식: 수정·이음이 원래 문장에 없던 조건·인과 연결어를 새로 붙인 문장(리뷰어에 원래 문장과 대비해 넘긴다). 평가 뒤 verify가 지운다. */
   connective?: {
     original: string;

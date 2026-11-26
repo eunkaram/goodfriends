@@ -14,6 +14,7 @@ import { findDefaultConflictsDetailed, isTenseNote, TENSE_REASON_PREFIX, tenseDi
 import { conformRegister, fixRegister, type RegisterFixReport } from './register-fix.js';
 import { attributionViolations, cardSourceKind, detectSourceKind, usedSourceKinds, sourceKindViolations, type SourceKind } from './source-kind.js';
 import { extractCommandCandidates } from './readme.js';
+import { commandFragmentOf, earlierTextOf, findLostReferents, findPremiseLost, referentUnresolved, splitCommandFragments, type CommandFragmentFix } from './context-fragment.js';
 import type { TitleFrameRecord } from './title-frame.js';
 import type { ResearchBundle, ResearchSource } from './types.js';
 import {
@@ -1600,6 +1601,14 @@ export function attachEnvQualifier(keeper: DraftSentence, later: DraftSentence, 
   return attached;
 }
 
+/** 명령 문자열이 근거(카드 출처 원문·[S#] 출처 원문)의 명령과 글자 그대로 같은가 — 평가의 코드 줄 규칙(commandViolations)과 같은 증거로 본다. */
+function commandGrounded(cmd: string, ids: string[], srcIds: string[], cards: Map<string, CardRef>, sources: ResearchSource[], title: string): boolean {
+  const srcs = srcIds.map((id) => sources[(parseSourceNo(id) ?? 0) - 1]).filter((y): y is ResearchSource => !!y);
+  // 평가(evaluate)의 증거 범위와 같다: 카드 출처 원문 + [S#] 출처 원문 + 글 제목·카드 출처 제목
+  const titleEvidence = [title, ...new Set([...cards.values()].map((c) => c.card.sourceTitle))];
+  return commandViolations(`$ ${cmd}`, [...evidenceFor(ids, cards), ...srcs.map((y) => y.text), ...titleEvidence], [...ids.flatMap((id) => cards.get(id)?.sourceCommands ?? []), ...srcs.flatMap((y) => y.commands ?? [])]).length === 0;
+}
+
 async function applyFixes(
   draft: Draft,
   violations: Violation[],
@@ -1771,6 +1780,19 @@ async function applyFixes(
     let registerRejected = false;
     const toReplacement = (text: string): DraftSentence[] => {
       let replacement = parseSectionText(text, new Set(draft.sections[s].factIds.concat(op.group ? [op.group.keeper, ...op.group.others].flatMap((u) => draft.sections[u.s].paragraphs[u.p][u.q].cardIds) : [])), { inlineCode: style?.inlineCode, allowedSources }).flat();
+      // 명령 줄 위반을 고친 수정문이 `$ `를 뗀 명령 조각(산문 문장)이면 버린다(vllm 실측: "$ pip install -U vllm" → "pip install -U vllm." 산문). 근거 없는 명령은 코드 줄로도 못 남긴다
+      // 근거 원문 명령과 글자 그대로 같으면 `$ ` 코드 줄로 승격하고, 아니면 버린다.
+      {
+        const orig = draft.sections[s].paragraphs[p][q];
+        replacement = replacement.flatMap((r): DraftSentence[] => {
+          if (r.code) return [r];
+          const frag = commandFragmentOf(r.text);
+          if (!frag) return [r];
+          const ids = r.cardIds.length > 0 ? r.cardIds : orig?.cardIds.length ? orig.cardIds : draft.sections[s].factIds;
+          const srcIds = r.srcIds?.length ? r.srcIds : orig?.srcIds ?? [];
+          return commandGrounded(frag, ids, srcIds, cards, ctx.sources, draft.title) ? [{ text: `$ ${frag}`, cardIds: [...r.cardIds], ...(srcIds.length ? { srcIds: [...srcIds] } : {}), code: true }] : [];
+        });
+      }
       if (!op.pre) {
         // 수정문은 원문장을 "대체"한다. LLM이 원문장을 되풀이해 덧붙인 경우(수정문 + 원문장)를 걷어낸다.
         if (replacement.length > 1) {
@@ -1852,6 +1874,8 @@ interface RepairTarget {
   s: number;
   p: number;
   reason: string;
+  /** 지시 대상 잃은 문장(lostReferent)만 이유인 문단: 이음에 실패하면 문단 전체가 아니라 그 문장만 지운다 */
+  referentOnly?: boolean;
 }
 
 /** 표식이 달린(앞 문장이 지워진) 문장 중 지시어 시작이거나 섹션 첫 문장이 지워진 경우의 문단을 모은다(표식은 함께 제거). */
@@ -1860,13 +1884,20 @@ export function collectRepairTargets(draft: Draft): RepairTarget[] {
   draft.sections.forEach((sec, s) =>
     sec.paragraphs.forEach((para, p) => {
       let reason = '';
+      let refReason = '';
       for (const sent of para) {
         if (sent.orphaned && !sent.code) {
-          if (sent.orphanFirst) reason = reason || '섹션 첫 문장이 삭제됨';
+          if (sent.orphanSoft) {
+            if (startsDangling(sent.text)) refReason = refReason || `전제 보충에 실패해 앞 문장이 삭제돼 지시어로 시작하는 문장이 남음("${sent.text.slice(0, 20)}…")`;
+          } else if (sent.orphanFirst) reason = reason || '섹션 첫 문장이 삭제됨';
           else if (startsDangling(sent.text)) reason = reason || `앞 문장이 삭제돼 지시어로 시작하는 문장이 남음("${sent.text.slice(0, 20)}…")`;
+        }
+        if (sent.lostReferent && !sent.code) {
+          refReason = refReason || `"같은 ${sent.lostReferent.noun}"이 가리키던 앞 예시${sent.lostReferent.antecedent ? `("${sent.lostReferent.antecedent.slice(0, 50)}…")` : ''}가 병합·이동으로 이 절에서 사라져 "${sent.text.slice(0, 20)}…" 문장의 지시 대상이 없음 — 문단 안에서 그 대상을 카드 근거로 다시 밝힐 것`;
         }
       }
       if (reason) out.push({ s, p, reason });
+      else if (refReason) out.push({ s, p, reason: refReason, referentOnly: true });
     })
   );
   return out;
@@ -1876,9 +1907,14 @@ function clearOrphanMarks(draft: Draft): void {
   for (const sec of draft.sections) for (const para of sec.paragraphs) for (const x of para) {
     delete x.orphaned;
     delete x.orphanFirst;
+    delete x.lostReferent;
+    delete x.orphanSoft;
     delete x.connective;
   }
 }
+
+/** 지시 대상 잃음 경로 전용 이음 지시(일반 이음의 "삭제된 문장 내용을 되살리지 마세요"와 충돌하지 않게 대신 쓴다). */
+export const REFERENT_REPAIR_NOTE = '이 문단의 한 문장이 "같은 ~"로 가리키던 앞 예시·대상이 이 절에서 사라졌습니다. [이음 사유]의 대상을 사실 카드의 <원문>에 있는 범위에서 문단 안에 한 문장 이내로 짧게 먼저 밝혀 그 문장이 혼자 읽히게 하세요(새 사실·숫자·이름은 넣지 마세요).';
 
 async function repairParagraph(
   target: RepairTarget,
@@ -1897,7 +1933,7 @@ async function repairParagraph(
   const system = `${buildPersonaPromptPrefix(persona, 'post')}
 
 검수에서 일부 문장이 삭제되어 아래 문단의 앞뒤가 이어지지 않습니다. 이 문단만 자연스럽게 다시 이어 쓰는 중입니다. ${DATA_ONLY_NOTICE}
-규칙: 사실 카드의 <원문>에 있는 내용만 쓰세요. 숫자·버전·날짜·이름·명령을 새로 만들지 말고 지어낸 사용 경험·벤치마크를 넣지 마세요. 고칠 방향은 접속·주어 보강입니다: "이러한/이렇게/이 구조는/그래서"처럼 앞 문장이 있어야 이해되는 지시어로 문단을 시작하지 말고, 가리키는 대상을 이름으로 다시 불러 문단이 혼자 읽히게 하세요. 삭제된 문장 내용을 되살리지 마세요. ${CONNECTIVE_BAN} 페르소나 지침의 이모지·번호 목록·글머리표 같은 서식 습관보다 이 규칙(플레인 텍스트)이 우선입니다. 문단은 1~4문장, 모든 문장은 종결 부호(. ? !)로 끝내고 문장마다 마침표로 구분하세요(마침표 없이 이어 붙이지 마세요), 마크다운·URL 없이 플레인 텍스트, 사실 문장 끝에 근거 카드 id를 [F3]처럼 붙이고 의견 문장은 마커 없이 쓰세요. "다음에서는 살펴보겠습니다" 같은 안내 문장은 쓰지 마세요.${style ? ` 말투는 ${REGISTER_NOTE[style.register]}.` : ''}
+규칙: 사실 카드의 <원문>에 있는 내용만 쓰세요. 숫자·버전·날짜·이름·명령을 새로 만들지 말고 지어낸 사용 경험·벤치마크를 넣지 마세요. 고칠 방향은 접속·주어 보강입니다: "이러한/이렇게/이 구조는/그래서"처럼 앞 문장이 있어야 이해되는 지시어로 문단을 시작하지 말고, 가리키는 대상을 이름으로 다시 불러 문단이 혼자 읽히게 하세요. ${para.some((x) => x.lostReferent) ? REFERENT_REPAIR_NOTE : '삭제된 문장 내용을 되살리지 마세요.'} ${CONNECTIVE_BAN} 페르소나 지침의 이모지·번호 목록·글머리표 같은 서식 습관보다 이 규칙(플레인 텍스트)이 우선입니다. 문단은 1~4문장, 모든 문장은 종결 부호(. ? !)로 끝내고 문장마다 마침표로 구분하세요(마침표 없이 이어 붙이지 마세요), 마크다운·URL 없이 플레인 텍스트, 사실 문장 끝에 근거 카드 id를 [F3]처럼 붙이고 의견 문장은 마커 없이 쓰세요. "다음에서는 살펴보겠습니다" 같은 안내 문장은 쓰지 마세요.${style ? ` 말투는 ${REGISTER_NOTE[style.register]}.` : ''}
 JSON으로만 출력: {"action":"rewrite","text":"이어 쓴 문단 [F1]"} 또는 이을 수 없으면 {"action":"delete"}`;
   const user = `${sec.heading ? `[섹션 소제목]: ${sec.heading}\n` : ''}${prevPara ? `[바로 앞 문단 마지막 문장]: ${prevPara.at(-1)?.text}\n` : '[이 문단은 섹션·글의 앞부분입니다]\n'}[이음 사유]: ${target.reason}
 [이을 문단]
@@ -1948,7 +1984,7 @@ export async function repairOrphans(
   let miniCount = 0;
   for (const t of targets) {
     const res = await repairParagraph(t, next, cards, persona, deps, style, ctx);
-    const sentences = res?.action === 'rewrite' && !startsDangling(res.sentences[0].text) ? res.sentences : null;
+    const sentences = res?.action === 'rewrite' && !startsDangling(res.sentences[0].text) && !(t.referentOnly && referentUnresolved(res.sentences.map((x) => x.text), earlierTextOf(next.sections[t.s], t.p, 0))) ? res.sentences : null;
     if (sentences) {
       // 이은 문단이 원래 문단에 없던 조건·인과 연결어를 새로 붙였으면 표식(리뷰어가 원래 문단과 대비)
       const beforePara = next.sections[t.s].paragraphs[t.p];
@@ -2005,6 +2041,12 @@ export async function repairOrphans(
       next.sections[t.s].paragraphs.splice(t.p, 1, ...splitLongParagraphs([proposal]));
       repairs.push({ before, after: proposal.map((x) => x.text), reason: t.reason });
       for (const x of proposal) keptSentences.add(x.text);
+    } else if (t.referentOnly) {
+      // 지시 대상만 잃은 경우·전제 보충 실패 삭제 뒤 지시어 문장: 이음에 실패하면 그 문장만 지우고 문단의 나머지는 둔다
+      const kept = next.sections[t.s].paragraphs[t.p].filter((x) => !(x.lostReferent || (x.orphanSoft && x.orphaned && startsDangling(x.text))));
+      next.sections[t.s].paragraphs[t.p] = kept;
+      if (kept.length === 0) removedParagraphs++;
+      repairs.push({ before, after: kept.length ? kept.map((x) => x.text) : null, reason: `${t.reason} (이음 실패 — 그 문장만 삭제)` });
     } else {
       next.sections[t.s].paragraphs[t.p] = [];
       removedParagraphs++;
@@ -2016,6 +2058,96 @@ export async function repairOrphans(
     .filter((sec) => sec.paragraphs.length > 0);
   clearOrphanMarks(next);
   return { draft: next, repairs: repairs.reverse(), sentences: sentences.filter((x) => keptSentences.has(x.sentence)), removedParagraphs };
+}
+
+// ── 전제 잃은 대조 문장(ai-social-context-fragment) ──────────────────
+
+/** 전제 보충 LLM 호출 1회: 전제 없이 남은 문장과 같은 카드 근거로 "전제(문제·비교 대상) → 그 문장" 한두 문장을 받는다. 읽을 수 없으면 null. */
+async function supplementPremise(
+  sent: DraftSentence,
+  sec: DraftSection,
+  clause: string,
+  cs: CardRef[],
+  persona: AgentPersona,
+  deps: WriterDeps,
+  style: BlogStyle | undefined,
+  ctx: FixCtx
+): Promise<string | null> {
+  const system = `${buildPersonaPromptPrefix(persona, 'post')}
+
+글의 한 문장이 "전용 환경에서는 ~를 피할 수 있다"처럼 피하는 대상(전제)이 글에 한 번도 나오지 않은 채 남았습니다. 같은 카드 근거로 그 전제를 먼저 밝히는 한두 문장으로 다시 쓰는 중입니다. ${DATA_ONLY_NOTICE}
+규칙: 사실 카드의 <원문>에 있는 내용만 쓰세요. 첫 문장에 전제(어떤 환경·조건에서 무슨 문제가 생기는지)를 쓰고, 이어서 원래 문장의 내용(전용 환경에서는 그 문제를 피한다)을 빠짐없이 쓰세요. 숫자·이름·버전을 새로 만들지 말고 원래 문장의 수치·이름은 그대로 두세요. 문장 끝에 근거 카드를 [F3]처럼 붙이세요. ${CONNECTIVE_BAN} 마크다운·URL 없이 플레인 텍스트, 모든 문장은 종결 부호로 끝내세요${style ? `, 말투는 ${REGISTER_NOTE[style.register]}` : ''}.
+JSON으로만 출력: {"action":"rewrite","text":"전제 문장 [F1] 원래 문장 내용 [F1]"} 또는 카드로 전제를 밝힐 수 없으면 {"action":"delete"}`;
+  const user = `${sec.heading ? `[섹션 소제목]: ${sec.heading}\n` : ''}[전제가 빠진 문장]: ${sent.text}\n[빠진 전제: 이 문장이 "피한다"는 대상]: ${clause}\n\n[사실 카드]\n${renderCardsForPrompt(cs)}`;
+  const raw = await deps.llm.chat([{ role: 'system', content: system }, { role: 'user', content: user }], true, { timeoutMs: deps.timeoutMs, maxTokens: 1024 });
+  const data = parseJsonLoose(raw);
+  if (data?.action === 'rewrite' && typeof data.text === 'string' && data.text.trim()) return data.text;
+  return null;
+}
+
+/**
+ * 전제 잃은 대조 문장("전용 추론 GPU에서는 <문제>를 피할 수 있습니다"인데 <문제>가 같은 절 앞에 없음)을 같은 카드 근거로 고치거나 지운다.
+ *  - 카드가 있으면 LLM 1회로 전제를 앞에 보충한 한두 문장을 받고, 원 문장 정보 보존(mergeLosses)·전제가 실제로 앞에 놓임(findPremiseLost)·마커·리뷰어 재평가(evaluate)를 통과할 때만 채택
+ *  - 카드가 없거나 어느 검사든 실패하면 그 문장만 삭제(절에 다른 비코드 문장이 남을 때)하고 자리를 orphan으로 표시한다(호출부가 repairOrphans)
+ * 후보는 최대 2개. 후보가 없으면 호출 0. 후보당 호출 상한: 보충 1 + 재평가 리뷰어 1.
+ */
+export async function repairContextLost(
+  draft: Draft,
+  cards: Map<string, CardRef>,
+  persona: AgentPersona,
+  deps: WriterDeps & { now?: Date },
+  style?: BlogStyle,
+  ctx: FixCtx = { sources: [] }
+): Promise<{ draft: Draft; records: { before: string; after: string[] | null; reason: string }[]; sentences: ReviewedSentence[] }> {
+  const next: Draft = JSON.parse(JSON.stringify(draft));
+  const records: { before: string; after: string[] | null; reason: string }[] = [];
+  const sentences: ReviewedSentence[] = [];
+  const found = findPremiseLost(next).slice(0, 2).sort((a, b) => b.s - a.s || b.p - a.p || b.q - a.q);
+  for (const c of found) {
+    const sec = next.sections[c.s];
+    const sent = sec.paragraphs[c.p][c.q];
+    if (!sent) continue;
+    const reason = `전제 잃은 대조 문장: "${c.clause.slice(0, 40)}"을(를) 피한다는데 그 대상이 이 절 앞에 없음`;
+    const ids = (sent.cardIds.length > 0 ? sent.cardIds : sec.factIds).filter((id) => cards.has(id));
+    const cs = ids.map((id) => cards.get(id)!).filter(Boolean);
+    let replacement: DraftSentence[] | null = null;
+    if (cs.length > 0) {
+      const raw = await optionalLlm(() => supplementPremise(sent, sec, c.clause, cs, persona, deps, style, ctx));
+      if (raw) {
+        const parsed = parseSectionText(raw, new Set(ids.concat(sec.factIds)), { inlineCode: style?.inlineCode, allowedSources: new Set(ctx.sources.map((_, i) => `S${i + 1}`)) }).flat();
+        const joined = parsed.map((x) => x.text).join(' ');
+        const probe: Draft = { title: next.title, sections: [{ ...JSON.parse(JSON.stringify(sec)), paragraphs: JSON.parse(JSON.stringify(sec.paragraphs)) }] };
+        probe.sections[0].paragraphs[c.p].splice(c.q, 1, ...parsed);
+        const ok =
+          parsed.length >= 1 && parsed.length <= 2 && parsed.every((x) => !x.code && x.text.trim()) &&
+          parsed.some((x) => x.cardIds.length > 0 || (x.srcIds?.length ?? 0) > 0) &&
+          mergeLosses([sent.text], joined, { collapse: false }).length === 0 &&
+          !findPremiseLost(probe).some((f) => f.p === c.p && f.q >= c.q && f.q < c.q + parsed.length);
+        if (ok) {
+          const ev = await evaluate({ title: next.title, sections: [{ factIds: sec.factIds, paragraphs: [parsed] }] }, cards, deps, { skipTitle: true, style, sources: ctx.sources });
+          if (ev.violations.length === 0) {
+            replacement = parsed;
+            sentences.push(...ev.sentences);
+          } else {
+            deps.log?.(`[verify] 전제 보충문이 재평가를 통과하지 못해 문장 삭제: ${ev.violations.flatMap((v) => v.reasons).join('; ').slice(0, 200)}`);
+          }
+        }
+      }
+    }
+    if (replacement) {
+      sec.paragraphs[c.p].splice(c.q, 1, ...replacement);
+      records.push({ before: sent.text, after: replacement.map((x) => x.text), reason });
+    } else {
+      // 절에 그 문장뿐이어도 삭제한다(명령 조각 삭제와 같은 정책): 빈 절은 아래에서 걷고, 남은 섹션 수 하한은 gated가 폐기로 처리한다
+      sec.paragraphs[c.p].splice(c.q, 1);
+      // 뒤 문장이 지시어로 시작하면 이음 대상이 되되, 이음에 실패해도 문단 전체가 아니라 그 지시어 문장만 처리한다(orphanSoft)
+      const after = c.q < sec.paragraphs[c.p].length ? sec.paragraphs[c.p][c.q] : sec.paragraphs[c.p + 1]?.[0];
+      if (after) { after.orphaned = true; after.orphanSoft = true; }
+      records.push({ before: sent.text, after: null, reason: `${reason} — 같은 카드로 전제를 보충하지 못해 삭제` });
+    }
+  }
+  next.sections = next.sections.map((sec) => ({ ...sec, paragraphs: splitLongParagraphs(sec.paragraphs.filter((para) => para.length > 0)) })).filter((sec) => sec.paragraphs.length > 0);
+  return { draft: next, records, sentences };
 }
 
 // ── 리뷰 문장 목록 동기화 ───────────────────────────────────────────
@@ -2052,6 +2184,10 @@ export interface ReviewReport {
   polish?: PolishReport;
   /** 가지치기 뒤 문맥 이음 기록(after=null은 이음 실패로 문단 삭제) */
   repairs?: RepairRecord[];
+  /** 산문 속 명령 조각을 코드 줄로 분리하거나 삭제한 기록(ai-social-context-fragment) */
+  commandFragments?: CommandFragmentFix[];
+  /** 전제 잃은 대조 문장을 전제 보충으로 고치거나 삭제한 기록(after=null은 삭제) */
+  contextRepairs?: { before: string; after: string[] | null; reason: string }[];
   /** 의미 중복 병합 기록(같은 사실을 되풀이한 문장들 → 병합 문장) */
   merges?: MergeRecord[];
   /** 의견·한계(tradeoff·opinion) 섹션에 voice 문장이 없어 원문 근거로 보강한 기록 */
@@ -4491,6 +4627,13 @@ export async function verifyDraft(
   let factStats: { total: number; failed: number } | undefined;
   /** 말투(끝맺음)·용어 최종 교정: 보강·늦은 재진술로 들어온 문장까지 포함하도록 finish 끝에서 한 번 실행한다. */
   const lateFixes = async (d: Draft): Promise<void> => {
+    // 산문 속 명령 조각: 같은 명령이 이미 코드 줄이면 삭제, 근거 원문의 명령과 같으면 코드 줄로 분리, 아니면 삭제(LLM 호출 없음)
+    const frag = splitCommandFragments(d, (cmd, x, s) => commandGrounded(cmd, x.cardIds.length > 0 ? x.cardIds : d.sections[s].factIds, x.srcIds ?? [], cards, bundle.sources, d.title));
+    if (frag.length > 0) {
+      review.commandFragments = [...(review.commandFragments ?? []), ...frag];
+      // 조각 삭제로 빈 절이 되면 걷는다(남은 섹션 수 하한은 gated가 확인해 폐기). 코드 줄만 남는 절은 그대로 둔다
+      d.sections = d.sections.filter((sec) => sec.paragraphs.length > 0);
+    }
     if (style) {
       review.registerFix = await fixRegister(d, style.register, deps);
       if (review.registerFix.fixed.length > 0) {
@@ -4555,6 +4698,25 @@ export async function verifyDraft(
       } catch (err) {
         if (!(err instanceof ReviewParseError)) throw err;
       }
+    }
+    // 맥락 조각 정리(ai-social-context-fragment): 전제 잃은 대조 문장은 같은 카드로 전제를 보충하거나 삭제하고,
+    // 병합·이동으로 "같은 프롬프트"가 가리키던 앞 예시가 이 절에서 사라진 문장은 orphan 표시해 문맥 이음(repairOrphans)으로 보낸다. 후보가 없으면 LLM 호출 0.
+    try {
+      const cl = await repairContextLost(out, cards, persona, deps, style, ctx);
+      out = cl.draft;
+      if (cl.records.length > 0) {
+        review.contextRepairs = [...(review.contextRepairs ?? []), ...cl.records];
+        review.sentences = [...review.sentences, ...cl.sentences];
+      }
+      for (const l of findLostReferents(inputDraft, out)) out.sections[l.s].paragraphs[l.p][l.q].lostReferent = { noun: l.noun, antecedent: l.antecedent };
+      const fixedCtx = await repairOrphans(out, cards, persona, deps, style, ctx);
+      out = fixedCtx.draft;
+      if (fixedCtx.repairs.length > 0) {
+        review.repairs = [...(review.repairs ?? []), ...fixedCtx.repairs];
+        review.sentences = [...review.sentences, ...fixedCtx.sentences];
+      }
+    } catch (err) {
+      if (!(err instanceof ReviewParseError)) throw err;
     }
     await lateFixes(out);
     return gated(out);
