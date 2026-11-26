@@ -186,6 +186,53 @@ export function headingViolations(heading: string): string[] {
   return out;
 }
 
+/**
+ * 소제목이 문장형인가: 서술 어미(~습니다/니다/해요체 ~요/함/임/됨 …)로 끝난다. strict(검수 단계의 소제목 수정·재생성 채택용)면 평서 ~다 끝도 문장형.
+ * 일반 규칙(headingViolations)에는 넣지 않는다 — statement 스타일 페르소나는 문장형 소제목이 정상이고 개요·compose는 그대로 둔다.
+ * 길이 상한은 headingViolations(50자)가 이미 본다.
+ */
+export function isSentenceLikeHeading(heading: string, strict = false): boolean {
+  const t = heading.trim().replace(/[\s.。!?？…]+$/g, '');
+  if (/(?:습니다|입니다|니다)$/.test(t) || /(?:에요|예요|어요|아요|여요|해요|가요|와요|네요|군요|죠|지요|까요|세요|래요|워요|려요|돼요)$/.test(t)) return true;
+  if (/(?:것임|있음|없음|됨|아님|이?었음)$/.test(t) || /(?<![포잠])함$/.test(t)) return true;
+  // 평서 "~다" 끝은 개요의 구어체 소제목에도 흔해 수정 결과 채택(strict)에서만 문장형으로 본다
+  return strict && /[가-힣]다$/.test(t);
+}
+
+/** 판단 역할(tradeoff·opinion) 절의 관점형 소제목("~의 시각", "걸리는 점") — 사실 주장이 아니라 리뷰어 근거 대조를 완화한다(수치·버전이 없을 때). */
+export function isViewpointHeading(heading: string): boolean {
+  const t = heading.trim();
+  if (/\d/.test(t)) return false;
+  return /(?:의\s*(?:시각|관점|입장|시선|생각)|걸리는\s*점|아쉬운\s*점|주의할\s*점|생각해\s*볼\s*점|내\s*생각|한계)$/.test(t);
+}
+
+const DEFAULT_HEADINGS: Record<string, string[]> = {
+  concept: ['핵심 개념', '알아 둘 개념', '개념 짚어 보기'],
+  how: ['동작 방식', '작동 원리', '내부 동작'],
+  usage: ['사용 흐름', '쓰는 방법', '활용 방법'],
+  tradeoff: ['걸리는 점과 한계', '남은 한계', '주의할 점'],
+  opinion: ['정리하며', '덧붙이는 생각', '남는 생각'],
+};
+/** 역할이 없거나 표 밖인 intro 아닌 절용 일반 기본 소제목 */
+const GENERIC_HEADINGS = ['더 살펴볼 점', '덧붙이는 이야기', '알아 둘 점'];
+/**
+ * 역할별 기본 소제목(사실 주장 없는 말). 다른 절이 이미 쓰는 것(taken)은 피한다. 역할 표·일반 목록이 모두 쓰였으면
+ * 절 첫 문장 앞 두 어절(명사구)로 결정적 대안을 만들고, 그것도 안 되면 목록 첫 항목. intro 판정은 호출부(알 수 없는 역할도 일반 소제목을 받는다).
+ */
+export function defaultHeadingFor(role: string | undefined, taken: Iterable<string> = [], firstSentence?: string): string {
+  const list = [...(role ? DEFAULT_HEADINGS[role] ?? [] : []), ...GENERIC_HEADINGS];
+  const used = new Set([...taken].map((x) => x.trim()));
+  const free = list.find((x) => !used.has(x));
+  if (free) return free;
+  const np = (firstSentence ?? '').replace(/\[(?:F|S)\d+\]/g, '').split(/\s+/).filter(Boolean).slice(0, 2).join(' ').replace(/[.,!?。]+$/g, '');
+  if (np.length >= 2 && !used.has(np) && headingViolations(np).length === 0 && !isSentenceLikeHeading(np, true)) return np;
+  return list[0];
+}
+export function isDefaultHeading(heading: string): boolean {
+  const h = heading.trim();
+  return GENERIC_HEADINGS.includes(h) || Object.values(DEFAULT_HEADINGS).some((l) => l.includes(h));
+}
+
 // ── 문장 정리 ───────────────────────────────────────────────────────
 
 /** 마커 제거로 생긴 구두점 앞 공백·중복 공백 정리. */

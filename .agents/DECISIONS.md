@@ -81,3 +81,7 @@
 - 2026-11-26 ai-social-title-review-recover: Bryan '진행해, 끝나면 llama.cpp 글 다시 써서 올려줘' — 제목 리뷰 폐기 회복 + 의견 표지 붙음. QA 최대 3회. START=fa5408c
 - 2026-11-26 ai-social-title-review-recover: 1회차 PASS. 낮음 #1(tidyText 점 앞 공백 예외가 글자·숫자 전체로 넓음 — 경로·점 파일로 좁힘)·#2(표지와 점 사이 공백 형태)·#3(서식) 위해 2회차.
 - 2026-11-26 ai-social-title-review-recover: 2회차 PASS. 남은 낮음 2(붙은 점 파일 비대칭·'끝 .the' 공백 유지)는 QA도 '3회차 불필요'로 본 트레이드오프라 수용. 최종 1139 테스트·typecheck 통과.
+- 2026-11-26 ai-social-heading-keep·ai-social-late-merge: Bryan '모두 고쳐 반복수정, 최대 3회' — A3qiz17fMSw 남은 결함(소제목 삭제·문장형 교체, heading-echo, 35개 함수 반복 병합 오판, 보강 tradeoff 잡문장). QA 최대 3회. START=4da1603
+- 2026-11-26 ai-social-heading-keep: 1회차 FAIL — 높음 #1(문장형 소제목 일반 규칙이 headingStyle statement 페르소나 gf-frontier·gf-automation 소제목을 개요·compose에서 버림). 낮음 #2~#4 함께 2회차.
+- 2026-11-26 ai-social-heading-keep: 2회차 PASS. 남은 낮음 5건(~요 예외 오탐·role 없는 절 소제목 삭제·접두 비교 면제·수치 부분 문자열·기본 소제목 중복·어색한 대체 문구) 마지막 3회차로 수정.
+- 2026-11-26 ai-social-heading-keep: 3회차 PASS(한도). 남은 낮음 5(~요 어미 목록 밖 활용·'인기 가요' 오탐, 목록 소진 시 두 어절 대안 조사 붙음, 남는 글 부분 일치, 기본 소제목 면제 역할 무관, 주석 위치) 수용 — 발동 드물고 내용 손실 없음. 최종 1157 테스트·typecheck 통과.
