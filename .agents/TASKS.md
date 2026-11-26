@@ -33,7 +33,7 @@
 | ai-social-late-dedup-hapsyo | 늦은 재진술 판정 미적용·소제목 소실·메모형 제목·편집자 병합 파싱·'짚어봄' 메타 수정 + 음슴체 금지(gf-local 경어체) (Bryan 요청 2026-11-24) | 완료(3회차) | qa | .agents/qa/ai-social-late-dedup-hapsyo-3.md |
 | ai-social-title-recover | 개요 제목 위반으로 글 전체 폐기 방지(제목만 재생성) + gf-local 메모·읽기형 유도 문체 정리 (Bryan 요청 재실행 후속 2026-11-25) | 완료(3회차) | qa | .agents/qa/ai-social-title-recover-3.md |
 | ai-social-cross-repeat | 절 간 반복(수치·식별자 공유 쌍)·결론 사실 재진술·편집자 삭제 표식 처리(heading-echo·같은 출처 repeat) (t51RKIwn6Hk 후속 2026-11-25) | 완료(3회차) | qa | .agents/qa/ai-social-cross-repeat-3.md |
-| ai-social-meta-register | "문서를 보니 걸리는 점이 있습니다"형 리드 메타 삭제 + 남는 접속어(또한) 정리 + 편집자·수정 LLM 말투 보존 (t51RKIwn6Hk 후속 2026-11-25) | 제안 | qa | |
+| ai-social-meta-register | "문서를 보니 걸리는 점이 있습니다"형 리드 메타 삭제 + 남는 접속어(또한) 정리 + 편집자·수정 LLM 말투 보존 (t51RKIwn6Hk 후속 2026-11-25) | 완료(3회차) | qa | .agents/qa/ai-social-meta-register-3.md |
 
 ## 작업 상세
 

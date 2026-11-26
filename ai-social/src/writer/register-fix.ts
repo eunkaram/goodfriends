@@ -75,12 +75,13 @@ const HAPSYO_ENDING_TABLE: [string, string][] = [
   ['있음', '있습니다'], ['있다', '있습니다'],
   ['없음', '없습니다'], ['없다', '없습니다'],
   ['됨', '됩니다'], ['된다', '됩니다'],
+  ['않았음', '않았습니다'], ['않았다', '않았습니다'], ['않는다', '않습니다'],
   ['않음', '않습니다'],
   ['함', '합니다'], ['한다', '합니다'],
   ['임', '입니다'], ['이다', '입니다'],
 ];
 /** 마지막 어절이 "임/됨"으로 끝나지만 서술어가 아닌 명사(변환하면 비문)인 낱말. */
-const HAPSYO_NOUN_BLOCK = /(?:프레임|게임|타임|라임|에임|마임)$/;
+const HAPSYO_NOUN_BLOCK = /(?:(?:프레임|게임|타임|라임|에임|마임)$|^(?:수임|위임|책임|담임|임임)$)/;
 /**
  * "~함"은 명사(받은편지함·메일함·서랍함)와 구분이 안 되므로 허용 방식으로만 바꾼다: 앞이 명시 허용 동작·상태 명사(지원·제공·필요 …)이거나 "해야 함"·"해야함" 꼴일 때만.
  * 그 밖(`저장함`처럼 명사일 수 있는 것 포함)은 null → LLM 경로.
@@ -115,6 +116,8 @@ export function toHapsyo(text: string): string | null {
       if (!stem) return null;
     }
     if (from === '이다' && stem.length < 1) return null;
+    // "해야함"(띄어쓰기 없음)은 "해야 합니다"로 띄운다
+    if (from === '함' && /해야$/.test(stem)) return front + stem + ' ' + to + tail;
     return front + stem + to + tail;
   }
   return null;
@@ -149,7 +152,7 @@ function bodyOf(t: string): string {
  */
 export function endingOnlyChange(before: string, after: string, register: Register): string[] {
   const out: string[] = [];
-  const a = bodyOf(before);
+  const a = bodyOf(before).replace(/해야함$/, '해야 함'); // 띄어쓰기 없는 "해야함"은 "해야 합니다"로 띄우는 교정을 끝맺음 변경으로 본다
   const b = bodyOf(after);
   if (!b) return ['빈 문장'];
   if (a === b) return ['변화 없음'];
@@ -184,6 +187,24 @@ function acceptable(register: Register, cls: EndingClass, text: string): boolean
   if (/[?？]\s*$/.test(t)) return true; // 질문은 어느 체로든 쓴다
   if (register === 'hapsyo' && cls === 'haeyo') return /(?:데요|네요|죠|지요|까요|군요)[.!?…\s]*$/.test(t);
   return false;
+}
+
+/**
+ * LLM이 새로 쓴 문장(편집자 replace·리뷰 수정)의 끝맺음을 코드 register에 맞춘다.
+ * 이미 맞거나 판별 불가(질문·인용·백틱 끝)면 그대로, 합니다체 대상의 음슴체·평서체는 기계 변환(끝맺음만 바뀌었는지 검사 통과 시),
+ * 못 바꾸면 null(호출부가 거절한다).
+ */
+export function conformRegister(text: string, register: Register): string | null {
+  const t = text.trim();
+  if (/^\s*[$>]/.test(t)) return text;
+  if (/[`"“”'‘’「」『』]\s*[.!?…]*\s*$/.test(t)) return text;
+  const cls = classifyEnding(t);
+  if (!cls || cls === register || acceptable(register, cls, t)) return text;
+  if (register === 'hapsyo' && (cls === 'eumseum' || cls === 'da')) {
+    const conv = toHapsyo(text);
+    if (conv && endingOnlyChange(text, conv, register).length === 0) return conv;
+  }
+  return null;
 }
 
 /** 페르소나 말투와 다른 체로 끝난 본문 문장(명령 줄·인용·백틱 끝 제외). 문장 수 제한 없이 모두 모은다. */
