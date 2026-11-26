@@ -68,3 +68,7 @@
 - 2026-11-25 ai-social-title-recover: 1회차 PASS. 낮음 #1~#3 + 제안(첫 시도 제목만 위반이면 바로 제목 재생성 — deadline 완화) 위해 2회차. #4는 정보.
 - 2026-11-25 ai-social-title-recover: 2회차 PASS. 마지막 3회차로 낮음 #1(재생성 프롬프트 금지 목록을 titleViolations와 묶기)·#2(attempt 3 경로 테스트) 수정. #3·#4는 정보·의도라 수용.
 - 2026-11-25 ai-social-title-recover: 3회차 PASS(한도 도달). 남은 낮음 3(규칙-문구 테스트 10건 한정, 대괄호 문구 좁음, JSDoc) 수용.
+- 2026-11-25 ai-social-cross-repeat·ai-social-meta-register: Bryan "모두 고쳐 반복수정, 최대 3회" — t51RKIwn6Hk 남은 결함(절 간 반복 2·결론 재진술·heading-echo·리드 메타·편집자 말투 변경) 2작업으로 순서 진행. START=42fb333
+- 2026-11-25 ai-social-cross-repeat: 1회차 PASS. 낮음 #1(짧은 heading-echo 내용어 검사 생략이 넓음 — 소제목·필러·대응어로 설명되는 낱말만 면제)·#2(앵커 ratio 고정)·#3(reason 덮어씀)·#4(앵커 분기 claimsDiffer 미적용) 위해 2회차. #5는 정보.
+- 2026-11-25 ai-social-cross-repeat: 2회차 PASS. 마지막 3회차로 낮음 #2(소제목 2글자 접두 면제 넓음)·#4(주석·중복 계산)·#5(앵커 트림 테스트) 수정. #1은 자료 설명(draft-llama7은 게시본 t51RKIwn6Hk 그 자체 — 같은 초안을 다시 받은 사본이라 옛 코드 산출물이 맞음), #3은 handoff 공개 한계로 수용.
+- 2026-11-25 ai-social-cross-repeat: 3회차 PASS(한도 도달). 남은 낮음 1(예산 트림 기록 문구 '유사도 높은'이 앵커 우선을 반영 안 함 — 기록만) 수용. 최종 확인 1098 테스트·typecheck 통과, 범위 안 변경만.

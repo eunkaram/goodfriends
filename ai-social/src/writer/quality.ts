@@ -348,6 +348,38 @@ export function anchoredRestatement(a: string, b: string): { candidate: boolean;
   return { candidate: true, overlap: sc.overlap, shared: sc.shared };
 }
 
+/** 드문 토큰: 코드 식별자·플래그(identifierTokens) + 수치+단위("35개", "8GB", "30%"). 절 간 반복 후보를 고를 때 두 문장이 공유하는 개수를 센다. */
+export function rareTokens(s: string): Set<string> {
+  const out = identifierTokens(s);
+  for (const m of s.normalize('NFKC').matchAll(/(\d+(?:\.\d+)?)\s?(개|가지|종|배|%|퍼센트|명|건|회|초|분|ms|[KMGT]B)(?![가-힣A-Za-z])|(\d+(?:\.\d+)?)(개|가지|종|배|명|건|회)/gi)) out.add(`${m[1] ?? m[3]}${(m[2] ?? m[4]).toLowerCase()}`);
+  return out;
+}
+
+/**
+ * 절 간 앵커 재진술 후보: 다른 절의 두 문장이 드문 토큰(rareTokens)을 2개 이상 공유하고, 숫자 집합이 서로 포함 관계(한쪽이 다른 쪽의 부분집합, 둘 다 비어도 됨)이며 부정·가능 표지가 맞서지 않을 때.
+ * "llama.h에서 llama_set_warmup과 35개의 더 이상 사용되지 않는 함수…"(버전 절)와 "35개의 deprecated 함수와 llama_set_warmup 등이 제거되어…수정이 필요"(한계 절)처럼 표현이 달라 2-gram 기준엔 안 걸리는 반복을 올린다.
+ */
+/** "추가·도입"과 "제거·삭제·폐지"처럼 반대 방향 서술이 맞서면 true(한쪽에만 추가류, 다른 쪽에만 제거류). */
+function actionOpposed(a: string, b: string): boolean {
+  const add = (x: string) => /추가|도입|신설|새로 지원|들어갔|생겼/.test(x);
+  const rem = (x: string) => /제거|삭제|폐지|중단|사라/.test(x);
+  return (add(a) && !rem(a) && rem(b) && !add(b)) || (add(b) && !rem(b) && rem(a) && !add(a));
+}
+export function crossAnchoredRestatement(a: string, b: string): { candidate: boolean; shared: number } {
+  const ra = rareTokens(a);
+  const rb = rareTokens(b);
+  const shared = [...ra].filter((x) => rb.has(x)).length;
+  if (shared < 2) return { candidate: false, shared };
+  const na = new Set(numberTokens(a));
+  const nb = new Set(numberTokens(b));
+  const sub = (x: Set<string>, y: Set<string>) => [...x].every((v) => y.has(v));
+  if (!sub(na, nb) && !sub(nb, na)) return { candidate: false, shared };
+  const noDeprecated = (x: string) => x.replace(/(?:더\s*이상\s*)?사용되지\s*않는/g, '비권장');
+  if (possibilityOpposed(a, b) || hasNegation(noDeprecated(a)) !== hasNegation(noDeprecated(b))) return { candidate: false, shared };
+  if (actionOpposed(a, b)) return { candidate: false, shared };
+  return { candidate: true, shared };
+}
+
 /** 두 카드 quote가 같은 원문 문장에서 나온 것으로 볼 유사도(바이그램 Dice). */
 export const QUOTE_EQUIVALENT_SIMILARITY = 0.85;
 
@@ -431,7 +463,7 @@ export function isPredicateOnlyHeadingEcho(sentence: string, heading: string): b
 
 /** 소제목에 "~는 …에서 드러납니다/나옵니다" 식으로 붙어도 새 정보가 되지 않는 일반 낱말(어간 접두 비교). */
 const ECHO_FILLER = ['명확', '분명', '뚜렷', '제약', '사항', '드러', '나타', '나오', '존재', '있습', '있다', '주요', '여러', '다음', '가지', '부분', '내용', '측면', '요소', '특징', '문제', '결국', '크게', '실제', '대표', '핵심', '아래', '이하', '들이', '것들'];
-const isEchoFiller = (w: string) => ECHO_FILLER.some((f) => w.startsWith(f));
+export const isEchoFiller = (w: string) => ECHO_FILLER.some((f) => w.startsWith(f));
 /** 소제목에서 뽑은 핵심 낱말: 조사·어미를 뗀 2글자 이상 한글 줄기(영문은 3자 이상). */
 function echoStems(text: string): string[] {
   const out = new Set<string>();

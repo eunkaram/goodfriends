@@ -351,7 +351,8 @@ describe('회차 3 보강', () => {
     const pairs: [string, string][] = [];
     const mk = (i: number) => [`항목${i}의 전문가는 GPU 메모리에 두고 나머지 데이터는 시스템 RAM에 유지함.`, `항목${i}에서 자주 쓰는 전문가는 GPU 메모리에 두고 나머지 데이터는 시스템 RAM에 유지하는 방식임.`] as [string, string];
     for (let i = 1; i <= 4; i++) pairs.push(mk(i));
-    d.sections[1].paragraphs = [pairs.flatMap(([a, b]) => [S(a, ['F1']), S(b, ['F2'])])];
+    // 겹치는 앞 문장(b)이 표식 없음 → 표식 이전·폐기 규칙(같은 출처 인용)이 적용되지 않아 표식 손실로 거절되고 병합 폴백으로 간다
+    d.sections[1].paragraphs = [pairs.flatMap(([a, b]) => [S(a, ['F1']), S(b)])];
     const r = await run(d, llm({
       editor: () => JSON.stringify({ issues: pairs.map(([a, b]) => ({ kind: 'repeat', sentence: num(d, a), action: 'delete', overlaps: [num(d, b)] })) }),
       merge: () => 'not json',

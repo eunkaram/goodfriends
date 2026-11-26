@@ -7,8 +7,8 @@ import { AI_TELL_BAN_TEXT } from './outline.js';
 import type { AgentPersona } from '../types.js';
 import { getBlogStyle, loadBlogStyles, renderStyleBlock, pickFrame, type BlogStyle } from '../personas/blog-styles.js';
 import {
-  REWRITE_DUPLICATE_THRESHOLD, addedConnectives, claimsDiffer, numberTokens, findAbsenceClaim, isSoftReason, brokenCommandReasons, buildFactBundles, distinctDomains, findAiTells, cjkMixReasons, hasExperienceClaim, findStyleViolations, headingViolations, isNearDuplicate, polishDraft, restatementScore, anchoredRestatement, sentenceSimilarity,
-  startsDangling, titleViolations, unitKey, isHeadingEcho, isPredicateOnlyHeadingEcho, isLooseHeadingEcho, normalizeSynonyms, fixTerms, stepPrefixStripped, type PolishReport,
+  REWRITE_DUPLICATE_THRESHOLD, addedConnectives, claimsDiffer, numberTokens, findAbsenceClaim, isSoftReason, brokenCommandReasons, buildFactBundles, distinctDomains, findAiTells, cjkMixReasons, hasExperienceClaim, findStyleViolations, headingViolations, isNearDuplicate, polishDraft, restatementScore, anchoredRestatement, crossAnchoredRestatement, sentenceSimilarity,
+  startsDangling, titleViolations, unitKey, isHeadingEcho, isPredicateOnlyHeadingEcho, isLooseHeadingEcho, normalizeSynonyms, isEchoFiller, fixTerms, stepPrefixStripped, type PolishReport,
 } from './quality.js';
 import { fixRegister, type RegisterFixReport } from './register-fix.js';
 import { attributionViolations, cardSourceKind, detectSourceKind, usedSourceKinds, sourceKindViolations, type SourceKind } from './source-kind.js';
@@ -598,7 +598,7 @@ export interface DupStageTrace {
   /** 기계가 고른 후보 수 */
   candidates: number;
   judged?: {
-    earlier: string; later: string; shared: number; ratio: number; verdict: 'delete' | 'merge' | 'keep' | 'unjudged';
+    earlier: string; later: string; shared: number; ratio: number; anchored?: boolean; verdict: 'delete' | 'merge' | 'keep' | 'unjudged';
     /** 판정이 본문에 실제로 반영됐나: deleted(삭제 적용)·merged(병합 적용)·reverted(병합했으나 재평가 실패로 되돌림)·merge-rejected(병합문 검사 거절)·protected(역할 보호)·skipped(앞 쌍에서 이미 처리됨)·none(keep·판정 없음) */
     outcome?: 'deleted' | 'merged' | 'reverted' | 'merge-rejected' | 'protected' | 'skipped' | 'none';
     /** outcome 사유(삭제→병합 전환 이유, 되돌림·거절 사유와 재평가 위반) */
@@ -2007,6 +2007,8 @@ export interface VoiceDupCandidate {
   earlier: { s: number; p: number; q: number };
   shared: number;
   ratio: number;
+  /** 절 간 앵커(드문 토큰 공유) 후보 — 예산 트림에서 우선한다(ratio는 실제 겹침 값) */
+  anchored?: boolean;
 }
 
 const refKey = (u: { s: number; p: number; q: number }) => `${u.s}:${u.p}:${u.q}`;
@@ -2035,13 +2037,20 @@ export function voiceDupCandidates(draft: Draft): VoiceDupCandidate[] {
     if (!best) continue;
     const prev = all[best.j];
     // 결론의 요약 한 문장: 다른 섹션 요지를 처음 묶는 문장은 허용(같은 섹션 안 반복·두 번째 요약부터는 후보)
-    if (cur.ref.s === concl && prev.ref.s !== concl && !summaryUsed.has(concl)) {
+    // (판단·요약 voice만 면제 — 앞 절 사실을 그대로 되풀이한 문장은 면제하지 않는다)
+    if (cur.ref.s === concl && prev.ref.s !== concl && !summaryUsed.has(concl) && isJudgmentVoice(cur.sentence.text)) {
       summaryUsed.add(concl);
       continue;
     }
     out.push({ later: { s: cur.ref.s, p: cur.ref.p, q: cur.ref.q }, earlier: { s: prev.ref.s, p: prev.ref.p, q: prev.ref.q }, shared: best.shared, ratio: best.ratio });
   }
   return out;
+}
+
+/** 결론의 판단·요약 voice(해석·권고·소감·의문)인가. 앞 절 사실을 되풀이하는 평서 문장은 아니다. */
+const JUDGMENT_VOICE_RE = /판단|생각|느껴|느꼈|보입니다|같습니다|싶습니다|권합니다|추천|좋겠|해야 합니다|해야 한다|해야 함|봐야|확인이 필요|아쉽|기대|눈에 띄|인상|솔직히|의문|몫|편이/;
+export function isJudgmentVoice(text: string): boolean {
+  return JUDGMENT_VOICE_RE.test(text);
 }
 
 const markerIdsOf = (x: DraftSentence): string[] => [...x.cardIds, ...(x.srcIds ?? [])];
@@ -2095,6 +2104,52 @@ export function sectionRestatementCandidates(draft: Draft): VoiceDupCandidate[] 
       out.push({ later, earlier, shared: best.shared, ratio: best.overlap });
     }
   });
+  return out;
+}
+
+export const CROSS_MIN_CONTENT_SHARED = 4;
+export const CROSS_MIN_CONTENT_RATIO = 0.3;
+
+/**
+ * 절 간 재진술 후보: 다른 절의 두 문장(코드 줄 제외, 앞 절 문장 → 뒤 절 문장)이 (1) 드문 토큰(코드 식별자·플래그·수치+단위)을 2개 이상 공유하거나(crossAnchoredRestatement)
+ * (2) 내용어(contentWords) 겹침이 CROSS_MIN_CONTENT_SHARED개 이상이고 짧은 쪽 대비 CROSS_MIN_CONTENT_RATIO 이상이며 숫자·부정이 맞서지 않을 때. 뒤 문장마다 가장 겹침이 큰 앞 문장 하나.
+ * 지워질 쪽은 뒤 절 문장이다(합칠 정보는 앞 문장 자리에 병합). 결론 절의 판단·요약 voice 첫 1문장만 후보에서 뺀다(사실 재진술·마커 있는 문장은 면제 없음).
+ * VoiceDupCandidate 형태라 applyDupCandidates(keepMarks)의 판정·삭제·병합 경로를 그대로 쓴다. shared=겹친 내용어(또는 드문 토큰) 수, ratio=짧은 쪽 대비 비율.
+ */
+export function crossSectionRestatementCandidates(draft: Draft): VoiceDupCandidate[] {
+  const concl = draft.sections.some((x) => x.role === 'opinion') ? draft.sections.findIndex((x) => x.role === 'opinion') : draft.sections.length - 1;
+  const units: { s: number; p: number; q: number; sent: DraftSentence; cw: string[] }[] = [];
+  draft.sections.forEach((sec, s) => sec.paragraphs.forEach((para, p) => para.forEach((sent, q) => {
+    if (sent.code || restatementScore(sent.text, sent.text).shared === 0) return; // 너무 짧은 문장(RESTATE_MIN_CHARS 미만)은 제외
+    units.push({ s, p, q, sent, cw: contentWords(normalizeSynonyms(sent.text)) });
+  })));
+  const out: VoiceDupCandidate[] = [];
+  let summaryUsed = false;
+  for (let j = 0; j < units.length; j++) {
+    const cur = units[j];
+    let best: { i: number; shared: number; ratio: number; anchored: boolean } | undefined;
+    for (let i = 0; i < j; i++) {
+      const prev = units[i];
+      if (prev.s >= cur.s) continue;
+      let shared = 0;
+      let ratio = 0;
+      let anchored = false;
+      const an = crossAnchoredRestatement(prev.sent.text, cur.sent.text);
+      if (an.candidate) { shared = an.shared; ratio = restatementScore(prev.sent.text, cur.sent.text).overlap; anchored = true; }
+      else if (!claimsDiffer(prev.sent.text, cur.sent.text)) {
+        const pw = new Set(prev.cw);
+        const sh = cur.cw.filter((w) => pw.has(w)).length;
+        const r = sh / Math.max(1, Math.min(prev.cw.length, cur.cw.length));
+        if (sh >= CROSS_MIN_CONTENT_SHARED && r >= CROSS_MIN_CONTENT_RATIO) { shared = sh; ratio = r; }
+      }
+      if (shared === 0) continue;
+      if (!best || (anchored && !best.anchored) || (anchored === best.anchored && (ratio > best.ratio || (ratio === best.ratio && shared > best.shared)))) best = { i, shared, ratio, anchored };
+    }
+    if (!best) continue;
+    if (cur.s === concl && isVoiceSentence(cur.sent) && isJudgmentVoice(cur.sent.text) && !summaryUsed) { summaryUsed = true; continue; }
+    const prev = units[best.i];
+    out.push({ later: { s: cur.s, p: cur.p, q: cur.q }, earlier: { s: prev.s, p: prev.p, q: prev.q }, shared: best.shared, ratio: best.ratio, ...(best.anchored ? { anchored: true } : {}) });
+  }
   return out;
 }
 
@@ -2212,7 +2267,7 @@ async function applyDupCandidates(
 ): Promise<{ draft: Draft; evaluated?: EvalResult }> {
   const textAt = (u: { s: number; p: number; q: number }) => draft.sections[u.s].paragraphs[u.p][u.q].text;
   const verdicts = await judgeVoiceDups(cands.map((c) => ({ earlier: textAt(c.earlier), later: textAt(c.later) })), deps);
-  vt.judged = cands.map((c, i) => ({ earlier: textAt(c.earlier), later: textAt(c.later), shared: c.shared, ratio: Math.round(c.ratio * 100) / 100, verdict: verdicts.get(i + 1) ?? 'keep' }));
+  vt.judged = cands.map((c, i) => ({ earlier: textAt(c.earlier), later: textAt(c.later), shared: c.shared, ratio: Math.round(c.ratio * 100) / 100, ...(c.anchored ? { anchored: true } : {}), verdict: verdicts.get(i + 1) ?? 'keep' }));
 
   // 계획: 문서 순서대로, 섹션 역할 보호를 시뮬레이션하며 정한다
   const removed = new Set<string>();
@@ -2689,6 +2744,17 @@ async function dedupSectionRestatements(
   onlyTexts?: Set<string>
 ): Promise<{ draft: Draft; evaluated?: EvalResult }> {
   let cands = sectionRestatementCandidates(draft);
+  // 절 간 반복 후보(다른 절의 같은 사실·결론의 사실 재진술). voice 단계에서 이미 판정한 쌍은 다시 판정하지 않는다
+  {
+    const judgedBefore = new Set((review.dedupTrace?.voice?.judged ?? []).map((j) => `${wsNorm(j.earlier)}\u0000${wsNorm(j.later)}`));
+    const at0 = (u: { s: number; p: number; q: number }) => wsNorm(draft.sections[u.s].paragraphs[u.p][u.q].text);
+    const have = new Set(cands.map((c) => `${refKey(c.earlier)}>${refKey(c.later)}`));
+    for (const c of crossSectionRestatementCandidates(draft)) {
+      if (have.has(`${refKey(c.earlier)}>${refKey(c.later)}`) || judgedBefore.has(`${at0(c.earlier)}\u0000${at0(c.later)}`)) continue;
+      cands.push(c);
+    }
+    cands.sort((a, b) => a.later.s - b.later.s || a.later.p - b.later.p || a.later.q - b.later.q);
+  }
   if (onlyTexts) {
     const at = (u: { s: number; p: number; q: number }) => wsNorm(draft.sections[u.s].paragraphs[u.p][u.q].text);
     cands = cands.filter((c) => onlyTexts.has(at(c.later)) || onlyTexts.has(at(c.earlier)));
@@ -2696,7 +2762,7 @@ async function dedupSectionRestatements(
   let trimNote = '';
   const rt: DupStageTrace = { ran: true, candidates: cands.length };
   (review.dedupTrace ??= { evals: 0, sections: [], merges: [] }).restate = rt;
-  if (cands.length === 0) { rt.note = '후보 0 — 절 안에 재진술 기준(2-gram 포함도·Dice)을 넘는 문장 쌍 없음'; return { draft }; }
+  if (cands.length === 0) { rt.note = '후보 0 — 절 안 재진술 기준(2-gram 포함도·Dice)·절 간 기준(드문 토큰 2개 공유·내용어 겹침)을 넘는 문장 쌍 없음'; return { draft }; }
   if (deps.callsLeft) {
     // 예상 호출 수가 남은 예산을 넘으면 유사도 높은 후보부터 남기고 자른다(RunAborted로 글 전체가 중단되지 않게)
     const left = deps.callsLeft();
@@ -2705,7 +2771,7 @@ async function dedupSectionRestatements(
     while (k > 0 && estimateRestateCalls(k, nSent) > left) k--;
     if (k === 0) { rt.note = `LLM 호출 예산 부족으로 판정 생략(남은 ${left}회)`; return { draft }; }
     if (k < cands.length) {
-      const keep = new Set(cands.map((c, i) => ({ i, r: c.ratio })).sort((a, b) => b.r - a.r || a.i - b.i).slice(0, k).map((x) => x.i));
+      const keep = new Set(cands.map((c, i) => ({ i, r: c.ratio, an: c.anchored ? 1 : 0 })).sort((a, b) => b.an - a.an || b.r - a.r || a.i - b.i).slice(0, k).map((x) => x.i));
       cands = cands.filter((_, i) => keep.has(i));
       trimNote = `LLM 호출 예산(남은 ${left}회)에 맞춰 후보 ${rt.candidates}개 중 유사도 높은 ${k}개만 판정`;
       rt.note = trimNote;
@@ -3009,6 +3075,31 @@ function quoteBelongsToSentence(quote: string, sent: DraftSentence, cards: Map<s
   return false;
 }
 
+/** mergeLosses의 `이름 "X"` 손실이 글 나머지에 부분별로 남아 있나(X를 - _ . / 로 나눈 3글자 이상 부분이 모두 본문에 있거나 한국어 대응어로 있음). */
+function nameLossCovered(loss: string, rest: string): boolean {
+  const m = loss.match(/^이름 "(.+)"$/);
+  if (!m) return false;
+  const parts = m[1].toLowerCase().split(/[-_./]/).filter((x) => x.length >= 3);
+  if (parts.length < 2) return false;
+  const low = rest.toLowerCase();
+  return parts.every((part) => low.includes(part) || KO_EN_BRIDGE.some(([ko, re]) => re.test(part) && rest.includes(ko)));
+}
+
+/** 수치·버전·코드 식별자·플래그가 없고 짧은(45자 이하) 문장 — 소제목이 가리키는 주제를 예고만 하는 문장 후보. */
+function isShortAnnouncement(text: string): boolean {
+  const plain = text.replace(/\[(?:F|S)\d+\]/g, '').trim();
+  return plain.length <= 45 && !/\d/.test(plain) && !/--?[A-Za-z]|[A-Za-z0-9]+[_./][A-Za-z0-9]/.test(plain.replace(/[A-Za-z]+-[A-Za-z]+/g, ''));
+}
+
+/** 근거 표식(F카드·S출처) → 출처 키. 카드는 url로 글의 출처 번호(S#)를 찾고, 못 찾으면 url 자체를 키로 쓴다. 알 수 없으면 표식 id 자체(다른 표식과 같은 출처로 보지 않음). */
+function markerSourceKey(id: string, cards: Map<string, CardRef>, sources: ResearchSource[]): string {
+  if (/^S\d+$/.test(id)) return id;
+  const url = cards.get(id)?.card.url;
+  if (!url) return `?${id}`;
+  const i = sources.findIndex((x) => x.url === url);
+  return i >= 0 ? `S${i + 1}` : `url:${url}`;
+}
+
 /** 거절된 repeat 삭제를 병합으로 바꿔 시도하는 횟수 상한(글 전체)과 한 번에 필요한 호출 수(병합 1 + 재평가 리뷰어 배치 1 + 여유 1) */
 export const EDITOR_MERGE_MAX = 3;
 const EDITOR_MERGE_CALLS = 3;
@@ -3156,6 +3247,8 @@ export interface EditorIssueRecord {
   reason?: string;
   /** 원문 인용 또는 겹치는 문장 번호 */
   evidence?: string;
+  /** 근거 표식을 버리고 삭제한 경우 그 사유(편집자 reason과 별개) */
+  markNote?: string;
   /** replace가 적용된 새 문장 */
   after?: string;
 }
@@ -3301,10 +3394,10 @@ export async function finalEditorPass(
   const allowedCards = new Set(cards.keys());
   const allowedSources = new Set(ctx.sources.map((_, i) => `S${i + 1}`));
   const sourceText = ctx.sources.map((x) => x.text).join('\n');
-  const logIssue = (i: EditorIssue, it: NumberedSentence | undefined, status: 'applied' | 'rejected', reason?: string, extra: { after?: string } = {}) =>
+  const logIssue = (i: EditorIssue, it: NumberedSentence | undefined, status: 'applied' | 'rejected', reason?: string, extra: { after?: string; markNote?: string } = {}) =>
     rec.issues.push({
       kind: i.kind, sentence: i.sentence, text: (it?.sentence.text ?? '').slice(0, 60), action: i.action, status,
-      ...(reason ? { reason } : {}),
+      ...(reason ? { reason } : i.reason ? { reason: i.reason } : {}),
       ...(i.kind === 'condition' && i.quote ? { evidence: i.quote.slice(0, 160) } : i.overlaps.length > 0 ? { evidence: `겹치는 문장 ${i.overlaps.join(',')}번` } : {}),
       ...extra,
     });
@@ -3433,16 +3526,40 @@ export async function finalEditorPass(
         (issue.kind === 'heading-echo' && !!heading && isVoiceSentence(target) && next.sections[pos.s].paragraphs.flat().filter((x) => !x.code).length >= 2 && (isHeadingEcho(target.text, heading) || isPredicateOnlyHeadingEcho(target.text, heading) || isLooseHeadingEcho(target.text, heading)));
       // 기계 예외 delete도 삭제 후 절에 비코드 문장이 1개 이상 남아야 한다(명령 줄만 남는 절 금지)
       if (machineOk && next.sections[pos.s].paragraphs.flat().filter((x) => x !== target && !x.code).length < 1) { logIssue(issue, it, 'rejected', '역할 보호: 삭제 후 절에 비코드 문장이 남지 않음'); continue; }
+      let droppedMarks: string[] = [];
       if (!machineOk) {
         // heading-echo는 같은 절의 다른 문장·소제목도 남는 글로 본다
         const restOfSection = issue.kind === 'heading-echo' ? next.sections[pos.s].paragraphs.flat().filter((x) => x !== target && !x.code) : [];
         const pool = [...others, ...restOfSection];
         if (others.length === 0 && restOfSection.length === 0) { logIssue(issue, it, 'rejected', '남는 문장(overlaps)이 지정되지 않음'); continue; }
         const poolMarks = new Set(pool.flatMap(markerIdsOf));
-        const lostMarks = markerIdsOf(target).filter((id) => !poolMarks.has(id));
+        let lostMarks = markerIdsOf(target).filter((id) => !poolMarks.has(id));
+        // 표식 이전·폐기: heading-echo는 그 출처가 글의 다른 문장에도 인용돼 있으면, repeat는 겹치는 앞 문장이 같은 출처를 인용하면 표식을 버려도 된다(출처가 글에서 사라지는 삭제는 계속 거절)
+        if (lostMarks.length > 0 && (issue.kind === 'heading-echo' || issue.kind === 'repeat')) {
+          const keepers = issue.kind === 'repeat' ? others : listSentences(next).map((u) => u.sentence).filter((x) => x !== target);
+          const keptSources = new Set(keepers.flatMap((x) => markerIdsOf(x).map((id) => markerSourceKey(id, cards, ctx.sources))));
+          const dropped = lostMarks.filter((id) => keptSources.has(markerSourceKey(id, cards, ctx.sources)));
+          if (dropped.length > 0) {
+            lostMarks = lostMarks.filter((id) => !dropped.includes(id));
+            if (lostMarks.length === 0) droppedMarks = dropped;
+          }
+        }
         const poolText = [...pool.map((x) => x.text), ...(heading ? [heading] : [])].join(' ');
-        const words = editorWordsLost(target.text, poolText);
-        const losses = mergeLosses([target.text], normalizeSynonyms(poolText), { collapse: false });
+        // 짧은 heading-echo(수치·식별자 없음)는 잃는 내용어 중 소제목 낱말(같은 낱말·조사만 다른 형태)·일반어(ECHO_FILLER·관련/변경)·글 나머지에 부분별로 남은 합성 이름만 면제하고,
+        // 그 밖의 고유 내용어가 있으면 그대로 거절한다. 수치·이름·한정어 손실은 mergeLosses가 계속 검사한다
+        const shortEcho = issue.kind === 'heading-echo' && isShortAnnouncement(target.text);
+        const restText = shortEcho ? [next.title, ...next.sections.map((x) => x.heading ?? ''), ...listSentences(next).map((u) => u.sentence).filter((x) => x !== target).map((x) => x.text)].join(' ') : '';
+        let words = editorWordsLost(target.text, poolText);
+        if (shortEcho) {
+          // editorWordsLost의 "앞 2글자가 남으면 면제" 완화는 짧은 heading-echo엔 쓰지 않는다(서버↔서버리스) — 낱말 단위 contentWordsLost로 다시 센다
+          words = contentWordsLost(target.text, poolText);
+          const hs = contentWords(heading ?? '');
+          const sameWord = (w: string) => hs.some((h) => (w.startsWith(h) || h.startsWith(w)) && Math.abs(w.length - h.length) <= 1);
+          words = words.filter((w) => !(isEchoFiller(w) || /^(?:관련|변경|관한|대한)/.test(w) || sameWord(w) || nameLossCovered(`이름 "${w}"`, restText)));
+        }
+        let losses = mergeLosses([target.text], normalizeSynonyms(poolText), { collapse: false });
+        // 짧은 heading-echo가 잃는 합성 이름("llama-server")은 각 부분이 글 나머지(제목·소제목·다른 문장) 또는 그 한국어 대응어("server"↔"서버")로 남아 있으면 용서한다
+        if (shortEcho) losses = losses.filter((l) => !nameLossCovered(l, restText));
         const failWhy = lostMarks.length > 0 ? `근거 표식이 남는 문장에 없음: ${lostMarks.join(',')}`
           : words.length > 0 ? `내용어가 남는 문장에 없음: ${words.slice(0, 4).join(', ')}`
           : losses.length > 0 ? `정보 손실: ${losses.join(' / ')}` : '';
@@ -3479,7 +3596,7 @@ export async function finalEditorPass(
       markOrphan(next, pos.s, pos.p, pos.q);
       review.fixes.push({ before: target.text, after: null, reasons: [`편집자 검토(${issue.kind}): ${issue.reason ?? ''}`.trim()] });
       cur.set(issue.sentence, null);
-      logIssue(issue, it, 'applied');
+      logIssue(issue, it, 'applied', undefined, droppedMarks.length > 0 ? { markNote: `근거 표식 ${droppedMarks.join(',')} 폐기: 같은 출처가 다른 문장에 남음` } : {});
     } else {
       // move: 문장은 그대로, 위치만
       const to = (issue.toSection as number) - 1;

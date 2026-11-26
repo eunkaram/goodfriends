@@ -32,6 +32,8 @@
 | ai-social-register-title | 페르소나 말투 일관(음슴체 글의 합니다체·해라체 끝맺음), 용어 오기 표, 비절차 절의 "N단계:" 소제목, 출처 읽기형 제목 거절 (Bryan 요청 2026-11-24) | 완료(3회차) | qa | .agents/qa/ai-social-register-title-3.md |
 | ai-social-late-dedup-hapsyo | 늦은 재진술 판정 미적용·소제목 소실·메모형 제목·편집자 병합 파싱·'짚어봄' 메타 수정 + 음슴체 금지(gf-local 경어체) (Bryan 요청 2026-11-24) | 완료(3회차) | qa | .agents/qa/ai-social-late-dedup-hapsyo-3.md |
 | ai-social-title-recover | 개요 제목 위반으로 글 전체 폐기 방지(제목만 재생성) + gf-local 메모·읽기형 유도 문체 정리 (Bryan 요청 재실행 후속 2026-11-25) | 완료(3회차) | qa | .agents/qa/ai-social-title-recover-3.md |
+| ai-social-cross-repeat | 절 간 반복(수치·식별자 공유 쌍)·결론 사실 재진술·편집자 삭제 표식 처리(heading-echo·같은 출처 repeat) (t51RKIwn6Hk 후속 2026-11-25) | 완료(3회차) | qa | .agents/qa/ai-social-cross-repeat-3.md |
+| ai-social-meta-register | "문서를 보니 걸리는 점이 있습니다"형 리드 메타 삭제 + 남는 접속어(또한) 정리 + 편집자·수정 LLM 말투 보존 (t51RKIwn6Hk 후속 2026-11-25) | 제안 | qa | |
 
 ## 작업 상세
 
@@ -129,3 +131,13 @@
 - 배경: 58da7fd 뒤 llama.cpp 재실행 2회 폐기 — 1회 deadline(40분, 로컬 LLM 타임아웃), 2회 `outline-failed: 제목 형식 위반: 출처 읽기형 제목`. gf-local 문체가 titleStyle=log·intro=self-define("예: 읽고 정리한 메모, 따라가 본 기록")·motive "메모해 두려고"라 모델이 계속 읽기형 메모 제목을 만든다.
 - 요구: (1) 개요 단계에서 제목만 titleViolations에 걸려 재시도가 다 실패하면 글 전체를 폐기하지 말고, 개요 나머지는 살리고 제목만 LLM 1회 재생성(위반 사유·금지 예시를 주고, 재생성 제목도 titleViolations 검사; 실패하면 그때 폐기). 다른 개요 위반은 기존대로. (2) gf-local 문체 정리: titleStyle을 메모형이 아닌 것으로(plain 또는 claim), INTRO_GUIDE self-define 예시에서 "읽고 정리한 메모·따라가 본 기록" 제거(대상 중심 규정 예시로), TITLE_GUIDE log 예시도 읽기·따라가기 행위 없는 형태로. gf-local writer.motive의 "메모해 두려고"는 유지 가능하나 제목 유도가 없게. 다른 페르소나 문체·gpters 요소는 바꾸지 않는다(필요하면 handoff 제안). (3) 개요가 소비하는 호출·시간을 handoff에 산정(재생성 +1).
 - 완료: 회귀 테스트 — 개요 제목만 위반이 남는 모킹에서 제목 재생성으로 개요 통과, 재생성도 위반이면 outline-failed, gf-local titleStyle≠log, self-define·log 안내에 '읽고 정리한'·'따라가 본' 없음. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-cross-repeat
+- 배경: t51RKIwn6Hk(draft-1795632064811-5gic71). (a) "llama.h에서 llama_set_warmup과 35개의 더 이상 사용되지 않는 함수…제거되었습니다"(버전 절) ↔ "릴리스 노트에 따르면 35개의 deprecated 함수와 llama_set_warmup 등이 제거되어…수정이 필요합니다"(한계 절) — 절 간 반복인데 dedup은 절 안만, 편집자는 지적 못 함. (b) "모든 모델의 속도 향상을 보장하지는 않는다"가 한계 절과 결론 절에 반복(결론 요약 면제에 걸림). (c) 결론 "주요 버전 증가는 공개 C API의 파괴적인 변경 사항이 있을 때 트리거됩니다"가 버전 절 "./include 내의 공개 C API에 대한 파괴적 변경은 MAJOR 버전 상승을 의미합니다" 재진술 — 편집자 repeat delete가 "근거 표식 F34 없음"으로 거절, 병합은 조건 "있을 때" 손실로 실패. (d) heading-echo "llama-server의 보안 관련 변경 사항이 있습니다"(소제목 '서버 보안 강화 및 새로운 엔드포인트') delete가 "근거 표식 F7,F13 없음"으로 거절.
+- 요구: (1) 절 간 반복 후보를 기계로 고른다 — 다른 절의 두 문장이 드문 토큰(수치+단위 "35개", 코드 식별자 llama_set_warmup, 플래그 등)을 2개 이상 공유하거나 내용어 겹침이 높으면 재진술 판정(기존 restate/voiceDedup 판정기 재사용)에 넣어 뒤 문장을 삭제·병합. 뒤 문장에만 있는 정보(예: "기존 코드를 쓰는 애플리케이션은 수정이 필요")는 병합으로 보존(mergeLosses 기준). (2) 결론 면제는 사실 재진술(마커 있는 factual 문장·앞 절 사실과 같은 요지)에는 적용하지 않는다 — 결론은 판단·요약 voice 1문장만 면제. (3) 편집자 delete 표식 검사: heading-echo 문장의 표식은 같은 문단(없으면 같은 절)의 다음 사실 문장으로 옮겨 붙이거나(그 문장 근거가 같은 출처일 때), 그 출처가 글의 다른 문장에도 인용돼 있으면 버려도 된다. repeat delete는 겹치는 앞 문장이 같은 출처(S-id, 카드→출처 매핑)를 인용하면 표식을 버려도 된다(앞 문장에 같은 출처 표식 보강). 출처가 글에서 사라지는 삭제는 계속 거절. (4) 위 4건(a~d)을 실측 원문 그대로 픽스처로 회귀 테스트.
+- 완료: 회귀 테스트 — (a) 35개 함수 쌍이 1회만 남고 "수정이 필요" 정보 보존, (b)(c) 결론의 사실 재진술이 후보가 되어 정리, 결론 voice 요약 1문장은 유지, (d) heading-echo 삭제 적용·표식 이전/폐기 규칙, 출처가 사라지는 삭제는 거절. 절 간 후보 추가로 늘어나는 LLM 호출 수 handoff에 산정. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-meta-register
+- 배경: t51RKIwn6Hk 한계 절 "ggml 사본 일치 조건과 성능 관련 문서를 보니 몇 가지 걸리는 점이 있습니다. 또한 MoE 모델의 expert가…" — 내용 없는 리드 메타가 남고 다음 문장이 "또한"으로 시작. 편집자 grammar replace가 "우선시해야 합니다"→"우선시해야 함"(음슴체)로 바꿨고, 리뷰 수정(fix)도 "제공됨"을 만들었다(늦은 register fix가 되돌림).
+- 요구: (1) "~를 보니/~를 읽어 보니/~를 살펴보니 (몇 가지) 걸리는/눈에 띄는/짚을 점이 있습니다"처럼 뒤 문장을 예고만 하는 리드 메타를 기계 삭제(isSourceReadingMeta 계열 확장, 역할 보호 유지). 내용이 있는 판단 문장("~가 가장 눈에 띄었습니다" 같은 도입 소감)은 지우지 않는다. (2) 삭제·병합으로 문단 첫 문장이 된 문장 앞의 이음 접속어("또한", "그리고", "이와 함께", "한편" 등)를 제거. (3) 편집자 replace·리뷰 수정 LLM 결과의 끝맺음이 페르소나 말투(코드의 register)와 다르면 그 자리에서 register-fix로 교정하거나 거절, 그리고 해당 프롬프트에 말투를 코드 register 기준으로 명시(DB의 옛 tone 문구가 끼어드는지 확인, 끼어들면 코드 기준 우선). (4) 실측 문장 픽스처로 회귀 테스트.
+- 완료: 회귀 테스트 — 리드 메타 삭제 + 뒤 문장 "또한" 제거, 도입 소감 문장 보존, 편집자 replace가 음슴체를 만들면 합니다체로 교정/거절, 리뷰 수정 프롬프트에 코드 register 반영. `npm test`·`npm run typecheck` 통과.
