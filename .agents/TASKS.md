@@ -54,6 +54,7 @@
 | ai-social-cross-near-repeat | 절 간 근접 중복(VRAM 12GB 이상 요구·요청 한계 넘으면 대기열/큐잉) 검출·정리 (pqTydHVCmRc 후속 2026-11-27) | 완료(3회차) | qa | .agents/qa/ai-social-cross-near-repeat-3.md |
 | ai-social-setting-alias | 같은 설정의 두 이름(n_parallel ≡ Max Concurrent Predictions)을 다른 설정처럼 따로 소개하지 않기 (pqTydHVCmRc 후속 2026-11-27) | 완료(코드 변경 없음 — 원문에 별칭 근거 없음) | - | .agents/handoff/ai-social-setting-alias.md |
 | ai-social-version-anchor | 제품 버전 없이 쓰인 빌드 번호("MLX 엔진의 경우 빌드 2에서")에 원문 버전(0.4.2) 붙이기 (pqTydHVCmRc 후속 2026-11-27) | 완료(3회차) | qa | .agents/qa/ai-social-version-anchor-3.md |
+| docs-20261127 | 문서 갱신(START=cff5eb5 이후 ai-social 작성 파이프라인 변경 반영) | 완료 | - | .agents/handoff/docs-20261127.md |
 
 ## 작업 상세
 

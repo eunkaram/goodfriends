@@ -147,3 +147,4 @@
 - 2026-11-27 ai-social-version-anchor: 1회차 FAIL — 높음 #1(실측 문장 근거가 절 factIds로 떨어져 0.4.0·0.4.2 후보 2개 → 불변), 보통 #2(0.4.2에서 빌드 2 중복 삽입)·#3(URL·제목에만 있는 버전 삽입), 낮음 #4·#5. 2회차: 출처별 Build N 절 내용 대조로 유일 최다 출처 채택.
 - 2026-11-27 ai-social-version-anchor: 2회차 FAIL — 보통 #1(late 경로 무효 카드 제거 뒤 0.4.0 단일 후보를 내용 대조 없이 채택), 낮음 #2(픽스처 인공물)·#3(배포 미탐). 3회차: 단일 후보도 내용 대조 필수.
 - 2026-11-27 ai-social-version-anchor: 3회차 PASS(한도). 남은 낮음 3(단일 후보 내용 대조 1토큰 기준이 약함, 테스트 이름 잔재, 영문·숫자 토큰 없는 문장 미탐) 수용. 최종 1668 테스트·typecheck 통과.
+- 2026-11-27 docs-20261127: 범위 START=cff5eb5..HEAD(미뤄 둔 이전 사이클 포함). ai-social/README.md만 수정(설정표 WRITER_RESERVE_MS·WRITER_MIN_CALL_MS 추가, WRITER_MAX_LLM_CALLS 250→320 정정 — config.ts 대조, 시간·잘림·결정적 보정 설명, 알려진 한계). 루트 README·AGENTS.md·docs/ 해당 없음. QA 생략(문서만).

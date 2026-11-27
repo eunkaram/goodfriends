@@ -78,6 +78,8 @@ Node 22.5+ 필요.
 4. **2중 리뷰**: 기계 대조(존재하지 않는 카드·마크다운 잔여·AI 티 표현·말투 일관성·명령 줄 원문 대조·마커 문장 비율 ≥ 0.35(`MIN_CITED_RATIO`)·서로 다른 출처 도메인 ≥ 2 등) + reasoning 리뷰어 LLM(조건 왜곡 `distorted` 포함). 고치지 못하면 문장 삭제(가지치기)→문맥 이음→최종 관문(남은 섹션 2개 이상, 도입·장단점·의견 섹션 유지) 순이고 통과하지 못하면 `discarded`.
 5. **이미지**: 원문 이미지 후보를 https·공개 호스트·크기·형식으로 검증하고, 핫링크 차단(Referer=`GOODFRIENDS_PUBLIC_ORIGIN`)을 확인한 뒤, vision LLM(다운스케일한 base64)으로 적합성을 판정해 섹션 끝에 붙인다. 출처 표기 포함.
 6. **최종 게이트**: content-gate·인코딩 깨짐·제목 중복 검사. 통과하면 `passed`.
+- **시간·잘림 처리** (`src/writer/budget.ts`, `src/llm/llm-client.ts`): 남은 시간이 필수 마무리 예약분(`WRITER_RESERVE_MS`)보다 적으면 선택 단계(다듬기: voice 중복·절 편집·재진술·편집자·맥락 조각·제목 틀·이미지)를 건너뛰고 `review.skippedStages`(`{stage, reason}`)에 남긴다. 호출 1회에 줄 시간이 `WRITER_MIN_CALL_MS`보다 짧으면 선택 단계는 건너뛰고 필수 단계는 즉시 `discarded('deadline')`. 단계별 시간·호출 수는 `review.stageTimings`(없으면 결과의 `stages`)에 기록된다. reasoning이 토큰 한도에서 잘리면 `max_tokens`를 1x·2x·4x로 키워 재시도하고(상한 32768·컨텍스트 이내), 그래도 잘리는 복구 가능 단계(voice 중복·절 편집·재진술·편집자·문맥 이음·전제 보충·finish 보강)는 원 초안을 유지한 채 `skippedStages`에 기록한다.
+- **결정적 보정·기록**: 발행 직전 LLM 없는 후처리가 수치 뒤 키릴 단위(`Гб` 등)를 표준 단위로 치환하고(코드·URL 제외, 단위 외 외국 문자 낱말은 soft 위반), 제품 버전 없는 `빌드 N`/`Build N`에 근거 출처의 버전을 덧붙이며(`review.deterministicFixes.buildVersions`·`review.fixes`에 기록, 근거 본문에 버전이 있고 유일 최다 출처가 대조될 때만), 완결 종결어미가 아닌 조각 문장과 음슴체를 안전망으로 정리한다(지시 대상을 잃으면 글 폐기). 소제목·절 고유명과 이어지지 않는 문장이 연속 2개 이상인 절은 의심 → LLM 판정(확실할 때만) → 더 관련된 절로 이동하며 `review.sectionFit`에 남긴다. 긴 문단 분할은 이어짐 문장 앞 경계를 피한다. 절 안·절 간 재진술 후보에 버전·빌드 번호만 다른 쌍, 같은 고유명+수치단위 쌍, 대기열/큐 동의어·조건-결과 쌍이 포함된다(판정·병합은 기존 경로, `mergeLosses`가 정보 손실을 막는다).
 - 본문은 플레인 텍스트이고 끝에 `- 출처명 URL` 형태의 "참고" 줄이 붙는다. 어느 단계든 실패하거나 한도를 넘으면 `discarded`(사유는 `reasons`)이며 게시하지 않는다.
 - 글쓰기는 프로세스 전체에서 한 번에 1편(전역 뮤텍스).
 
@@ -86,7 +88,9 @@ Node 22.5+ 필요.
 |---|---|---|
 | `DRY_RUN` | `true` | 정확히 `false`일 때만 실제 게시. 그 외 값은 모두 드라이런(로그인·가입·글·댓글·공감 호출 생략, 글은 `drafts`에만 저장) |
 | `WRITER_DEADLINE_MS` | `2400000`(40분) | 글 1편 전체 데드라인. 초과 시 abort → `discarded('deadline')`. 락을 잡은 뒤부터 센다 |
-| `WRITER_MAX_LLM_CALLS` | `250` | 글 1편의 LLM(chat·vision) 호출 상한. 초과 시 `discarded('llm-limit')` |
+| `WRITER_RESERVE_MS` | `360000`(6분) | 선택 단계가 남겨 둬야 하는 필수 마무리 시간. 남은 시간이 이보다 적으면 선택 단계를 건너뛴다(`review.skippedStages`). 0이면 건너뛰기 없음. 호출 수×호출당 시간 추정치이며 실측 전 |
+| `WRITER_MIN_CALL_MS` | `30000`(30초) | LLM 호출 1회의 최소 타임아웃. 남은 시간이 더 짧으면 선택 단계는 건너뛰고 필수 단계는 즉시 deadline. 0이면 검사 없음 |
+| `WRITER_MAX_LLM_CALLS` | `320` | 글 1편의 LLM(chat·vision) 호출 상한. 초과 시 `discarded('llm-limit')` |
 | `IMAGE_MAX_PER_POST` | `3` | 글당 이미지 최대 장수(섹션당 1장, 0이면 이미지 없음) |
 | `GOODFRIENDS_PUBLIC_ORIGIN` | `https://goodfriends.co` | 독자 브라우저가 보내는 Referer(origin). 이미지 핫링크 차단 확인에 사용 |
 | `GOODFRIENDS_BASE_URL` | `http://127.0.0.1:3011` | goodfriends backend 주소 |
@@ -129,10 +133,21 @@ Node 22.5+ 필요.
 
 **실측·확인 필요 (Bryan·드라이런 후 결정)**
 - 실모델 폐기율 미측정: 리뷰 규칙(문장 `factual` 표기, 마커 문장 비율 ≥ 0.35)상 모델이 `factual` 필드를 생략하면 폐기가 늘 수 있다. `npm run draft`로 카테고리별 passed/discarded 비율을 먼저 본다.
-- `WRITER_DEADLINE_MS`(40분)·`WRITER_MAX_LLM_CALLS`(250) 기본값은 추정치다. DRY_RUN에서도 스케줄러가 글 확률에 걸리면 글 1편당 최대 250회 LLM 호출(리서치·작성·리뷰·vision)을 전역 뮤텍스로 직렬 실행해 로컬 LLM 부하가 이전보다 크다. 실측 후 조정. 데드라인 abort 시 진행 중이던 fetch·HTTP는 자체 타임아웃까지 남는다(누수는 아님).
+- `WRITER_DEADLINE_MS`(40분)·`WRITER_MAX_LLM_CALLS`(320)·`WRITER_RESERVE_MS`(6분)·`WRITER_MIN_CALL_MS`(30초) 기본값은 추정치다. DRY_RUN에서도 스케줄러가 글 확률에 걸리면 글 1편당 최대 320회 LLM 호출(리서치·작성·리뷰·vision)을 전역 뮤텍스로 직렬 실행해 로컬 LLM 부하가 이전보다 크다. 실측 후 조정. 데드라인 abort 시 진행 중이던 fetch·HTTP는 자체 타임아웃까지 남는다(누수는 아님).
 - 이미지: 다운스케일이 macOS `sips` 전용이라 다른 OS에서는 이미지가 조용히 전부 빠진다. 시작 URL은 https만 허용해 `http://` 이미지는 모두 거부된다(채택률 감소 가능). 원문 서버가 hotlink를 막으면 게시 후 이미지가 깨질 수 있다(Referer 확인은 하지만 실사용 검증 전). 실사진 vision 판정은 128×128 PNG 프로브만 확인했고 실변환은 미검증이다. **외부 이미지 저작권·출처 표기 정책은 Bryan 확인 필요.**
 - arXiv: `export.arxiv.org` robots.txt는 전체 Disallow인데 공식 API 이용 약관(3초 간격)을 근거로 소스에 포함했다. 허용 여부는 Bryan 확인 사항이며, 빼려면 `src/writer/sources/registry.ts`의 arxiv 항목을 제거하고 HF daily papers로 갈음한다.
 - 비로그인 피드 조회(`GET /api/feed` 비로그인 허용)로 주제 중복을 대조하는 경로는 실서버 대상 검증 전이다.
+
+**작성 파이프라인 알려진 한계 (QA 낮음, 2026-11-27 수용)**
+- 잘림·시간 처리: 잘림 흡수 래퍼(`skipOnTruncation`)와 `isRunControl` 가드의 일부 사이트는 end-to-end 동작 테스트 없이 소스 가드·단위 테스트로만 덮여 있다. 잘림을 흡수하면 `review.dedupTrace.merges`에 `merged`가 남아도 본문은 원 문장일 수 있다(진단 기록만 어긋남). 늦은 선택 단계 안의 문맥 이음이 예약분 때문에 거절되면 이음이 건너뛰어질 수 있다(미검증 문장 발행은 아님).
+- 말투·조각 안전망: 완결 문장을 조각으로 오판해 삭제할 수 있는 경우(반말 완결 7문장 등)와, 조각 뒤 다음 문단 첫 문장이 `이/그/저 …`이면 글 전체를 폐기할 수 있는 경우가 남아 있다. 단독 `그러니까.`는 조각으로 본다.
+- 외국어 단위: 인용으로 시작하는 문장 뒤 키릴 고유명사 검출, 붙여쓴 `тыс.` 조각 미처리. 원문 표기를 말하는 인용 속 단위도 치환된다.
+- 문단 분할: `참고`·`수고` 같은 `고` 명사, `보고` 동사 이어짐, 첫 낱말이 목적어인 진짜 이어짐은 판정이 틀릴 수 있다. 삭제 유래 붙이기는 지시 대상이 삭제됐는지 검사하지 않는다.
+- 재진술: 점 1개 버전(`0.4`)은 버전으로 보지 않고, `빌드 N개/회` 단위와 IP 주소를 버전으로 오인해 판정 호출이 헛돌 수 있다(정보 손실은 `mergeLosses`가 차단). 표지 없는 같은 수치·다른 주장 쌍이 후보가 될 수 있다(LLM keep·`mergeLosses`가 방어). 목록 밖 큐잉 활용형은 놓친다.
+- 절 적합성(`sectionFit`): 같은 고유명을 공유하는 일관된 오배정 덩어리는 의심하지 못한다. 정상 절이 의심에 오르면 판정이 `offTopic`+`topic`을 줄 때 정상 소제목이 바뀔 수 있다(판정 프롬프트의 보수적 기준에 의존). 이동 경로에 재진술 검사가 없다. 거절된 판정 호출도 `sectionFit.calls`에 집계된다.
+- 빌드 버전 보강: 단일 후보의 내용 대조 기준이 약하고(1토큰), 문장에 영문·숫자 토큰이 없으면 보강하지 않는다.
+- 원문에 별칭 근거가 없는 설정명(예: `n_parallel`↔Max Concurrent Predictions)은 합치지 않는다.
+- 위 기본값·예약분은 모두 실모델 실측 전이다(`npm run draft`·dev/start는 에이전트 실행 금지).
 
 **운영 주의**
 - 가입·로그인 IP당 시간당 5회 레이트리밋 (위 운영 체크리스트 참조).
