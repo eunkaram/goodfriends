@@ -667,6 +667,8 @@ export interface PolishReport {
   mergedParagraphs?: number;
   /** 주어 없는 이어짐 문장을 앞 문단에 붙인 문장 수 */
   attachedContinuations?: number;
+  /** 도입이 길어 소제목 절로 나눈 기록 */
+  introSplit?: IntroSplitReport;
 }
 
 export interface PolishOptions {
@@ -676,6 +678,8 @@ export interface PolishOptions {
   mergeShortParagraphs?: boolean;
   /** true면 주어 없는 이어짐 문장이 문단 첫머리면 앞 문단에 붙인다(검수 전 원문 문단 구조는 건드리지 않도록 최종 단계에서만) */
   attachContinuations?: boolean;
+  /** true면 소제목 없는 도입이 문단 상한을 넘거나 설치·명령 문단이 섞였을 때 그 문단부터 소제목 절로 나눈다(최종 단계에서만) */
+  splitIntroOverflow?: boolean;
   /** attachContinuations 때 분할 출처 외에 붙여도 되는 문장(검수 중 삭제·병합으로 새로 문단 첫머리가 된 문장 등) */
   attachEligible?: (s: DraftSentence) => boolean;
 }
@@ -760,7 +764,93 @@ export function polishDraft(input: Draft, opts: PolishOptions = {}): { draft: Dr
     }
     if (merged > 0) report.mergedParagraphs = merged;
   }
+  if (opts.splitIntroOverflow) {
+    const split = splitIntroOverflow(draft);
+    if (split) report.introSplit = split;
+  }
   return { draft, report };
+}
+
+// ── 도입 넘침 분리 ──────────────────────────────────────────────────
+
+/** 도입(소제목 없는 첫 부분)에 둘 수 있는 최대 문단 수. 넘는 문단부터 소제목 절로 나눈다. */
+export const INTRO_MAX_PARAGRAPHS = 2;
+/** 개인 동기 문장("제가 이 자료에 주목한 이유는 …") — 본론 문단 첫머리에 있으면 도입 쪽으로 옮긴다. */
+const MOTIVE_SENTENCE_RE = /^(?:제가|저는|저에게는?|개인적으로)\s[^.!?]*(?:주목|눈여겨|관심|이유는|계기)/;
+/** 한 번에 도입 끝으로 옮기는 동기 문장 최대 수 */
+const MAX_MOVED_MOTIVES = 2;
+/** 앞 문장을 가리키는 지시어·접속어로 시작하는 문장(홀로 두면 깨진다) */
+const DANGLING_LEAD_RE = /^(?:이|그|해당|이러한|그러한|이와|그와|이를|이에|이는|그는|그래서|따라서|그러나|하지만|또한|또|그리고|이때|이후|그 때문에|이 때문에)(?:\s|$|,)/;
+/** 설치·명령·데몬 절차 신호(도입에 두지 않을 본론 내용) */
+const INSTALL_SIGNAL_RE = new RegExp(
+  [
+    // 명령 토큰 + 인자(옵션·하위 명령·URL·스크립트): "docker 이미지"·"npm 생태계"처럼 도구 이름만 언급한 것은 신호가 아니다
+    String.raw`\b(?:curl|wget)\s+(?:-\S+|https?:\S+|스크립트)`,
+    String.raw`\b(?:npm|pnpm|yarn|pip3?|brew|apt(?:-get)?|docker|cargo|go)\s+(?:-\S+|install|i|add|run|pull|build|get|exec|compose)\b`,
+    String.raw`\b(?:git\s+clone|sudo\s+\S+|chmod\s+\S+)`,
+    String.raw`\.(?:ps1|sh)\b`,
+    String.raw`\blms\s+[a-z]+`,
+    // 설치 절차 서술(동사·과정형): "설치를 진행·설치가 완료", 또는 "설치 절차/방법은 … 실행·입력·수행".
+    // "설치가 간단"·"설치한 뒤"·"설치 안내 문구가 깔끔"·"설치 안내를 보면"·"설치를 안내"처럼 언급·평가뿐인 것은 제외
+    String.raw`설치(?:를|가)?\s*(?:진행|완료)`,
+    String.raw`설치\s*(?:절차|방법|과정)(?:은|는|이|가)?[^.!?]*(?:실행|입력|수행|따라|거쳐|내려받)`,
+  ].join('|'),
+);
+
+export interface IntroSplitReport {
+  /** 도입에서 소제목 절로 나눈 문단 수 */
+  movedParagraphs: number;
+  heading: string;
+  /** 본론 첫머리에서 도입으로 옮긴 개인 동기 문장 */
+  movedMotive?: string;
+}
+
+/**
+ * 소제목 없는 첫 절(도입)이 상한(INTRO_MAX_PARAGRAPHS)을 넘거나, 둘째 문단부터 설치·명령 내용(코드 줄·설치 신호)이 나오면
+ * 그 문단부터 뒤를 새 절(기본 소제목)로 나눈다. 나뉘는 문단 첫머리의 개인 동기 문장은 도입 끝 문단으로 옮긴다.
+ * 문장 내용은 바꾸지 않는다(결정적). 짧은 정상 도입(1~2문단, 설치 신호 없음)은 건드리지 않는다.
+ */
+export function splitIntroOverflow(draft: Draft): IntroSplitReport | undefined {
+  const intro = draft.sections[0];
+  if (!intro || intro.heading || intro.paragraphs.length < 2) return undefined;
+  if (intro.role !== 'intro') return undefined; // 개요가 도입으로 기록한 절만(역할 없는 초안·고정 문서는 건드리지 않는다)
+  const instally = (para: DraftSentence[]) => para.some((x) => x.code || INSTALL_SIGNAL_RE.test(x.text));
+  const cut = intro.paragraphs.findIndex((para, i) => i >= INTRO_MAX_PARAGRAPHS || (i >= 1 && instally(para)));
+  if (cut < 1) return undefined;
+  const rest = intro.paragraphs.splice(cut);
+  // 분리 구간 어느 문단이든(마지막 문단 포함) 문단 첫머리의 개인 동기 문장은 도입 끝 문단으로 옮긴다(문장 단위). 도입 끝이 코드 줄이면 옮기지 않는다
+  const moved: string[] = [];
+  const tail = intro.paragraphs[intro.paragraphs.length - 1];
+  if (!tail.some(isBlockSentence)) {
+    for (const para of rest) {
+      while (moved.length < MAX_MOVED_MOTIVES && para.length > 0 && !isBlockSentence(para[0]) && MOTIVE_SENTENCE_RE.test(para[0].text)) {
+        const m = para.shift()!;
+        tail.push(m);
+        moved.push(m.text);
+      }
+      // 문단 중간·끝의 동기 문장: 옮긴 뒤 이어지는 문장이 없거나(문단 끝), 이어지는 문장이 지시어·이어짐으로 시작하지 않아 홀로 서도 깨지지 않을 때만
+      for (let i = 1; i < para.length && moved.length < MAX_MOVED_MOTIVES; i++) {
+        const next = para[i + 1];
+        if (isBlockSentence(para[i]) || !MOTIVE_SENTENCE_RE.test(para[i].text)) continue;
+        if (next && (isBlockSentence(next) || startsAsContinuation(next.text) || DANGLING_LEAD_RE.test(next.text.trim()))) continue;
+        const [m] = para.splice(i, 1);
+        tail.push(m);
+        moved.push(m.text);
+        i--;
+      }
+    }
+  }
+  for (let i = rest.length - 1; i >= 0; i--) if (rest[i].length === 0) rest.splice(i, 1);
+  const movedMotive = moved.length > 0 ? moved.join(' ') : undefined;
+  if (rest.length === 0) return movedMotive ? { movedParagraphs: 0, heading: '', movedMotive } : undefined;
+  const installRole = rest.some(instally);
+  const role = installRole ? 'usage' : undefined;
+  const taken = draft.sections.map((x) => x.heading ?? '').filter(Boolean);
+  const heading = defaultHeadingFor(role, taken, rest.flat().find((x) => !x.code)?.text);
+  // 근거 카드 배정은 도입 것을 그대로 물려받는다(문장 근거는 문장마다 따로 있고, 절 단위 관문이 빈 배정을 거부하지 않게).
+  // 역할은 역할이 기록된 초안(도입 role 있음)에만 단다 — 역할 없는 초안에 붙이면 필수 역할 관문이 "사라졌다"로 오판한다
+  draft.sections.splice(1, 0, { heading, ...(intro.role && role ? { role } : {}), factIds: [...intro.factIds], paragraphs: rest });
+  return { movedParagraphs: rest.length, heading, ...(movedMotive ? { movedMotive } : {}) };
 }
 
 // ── 주어 없는 이어짐 문장 문단 붙이기 ───────────────────────────────

@@ -5394,6 +5394,7 @@ export async function verifyDraft(
         : {}),
       ...((review.polish?.mergedParagraphs ?? 0) + (r.mergedParagraphs ?? 0) > 0 ? { mergedParagraphs: (review.polish?.mergedParagraphs ?? 0) + (r.mergedParagraphs ?? 0) } : {}),
       ...((review.polish?.attachedContinuations ?? 0) + (r.attachedContinuations ?? 0) > 0 ? { attachedContinuations: (review.polish?.attachedContinuations ?? 0) + (r.attachedContinuations ?? 0) } : {}),
+      ...(r.introSplit ?? review.polish?.introSplit ? { introSplit: (r.introSplit ?? review.polish?.introSplit)! } : {}),
     };
   };
   const ctx: FixCtx = { sources: bundle.sources, limits: deps.sourceLimits };
@@ -5429,7 +5430,7 @@ export async function verifyDraft(
     clearOrphanMarks(d);
     // 입력 글에서 이미 문단 첫 문장이던 것(LLM이 쓴 구조)은 붙이지 않고, 삭제·병합으로 새로 문단 첫머리가 된 문장만 분할 출처와 함께 붙이기 대상으로 한다
     const attachEligible = (x: DraftSentence) => !inputFirstTexts.has(firstKey(x.text));
-    const polished = polishDraft(d, { bundleOf, mergeShortParagraphs: true, attachContinuations: true, attachEligible });
+    const polished = polishDraft(d, { bundleOf, mergeShortParagraphs: true, attachContinuations: true, attachEligible, splitIntroOverflow: true });
     mergePolish(polished.report);
     draft = polished.draft;
     // 발행 직전 말투 안전망: 다듬기·병합 뒤에도 음슴체(합니다체 대상)·연결어미 조각 문장이 남지 않게 LLM 없이 한 번 더 교정·삭제

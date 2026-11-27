@@ -151,3 +151,6 @@
 - 2026-11-27 START=11c778f (PyRot3KRwb8 후속 eval-time·intro-overflow·cheap-polish, Bryan '진행해'(결함 수정 제안에 대한 답)로 계획 승인 갈음, QA 최대 3회)
 - 2026-11-27 ai-social-eval-time: 1회차 FAIL — 보통 #1(재평가가 바뀐 문장만 보내 앞 문장 문맥 소실 → 지시어 뒤 문장 위반 놓침), 낮음 #2~#4. coder sed -i 임시 로그 1회(Edit 복원, QA 잔재 없음 확인) 기록. 2회차 PASS(낮음 7) → 3회차 수정.
 - 2026-11-27 ai-social-eval-time: 3회차 PASS(한도). 남은 낮음 6(캐시 키에 위치 없음, 제목 변경 시 본문 캐시 유지, 테스트 이름·범위 불일치 3건, dedupVoice 재검증 전용 테스트 없음) 수용. 실제 시간 단축은 재생성 실측으로 확인. 최종 1676 테스트·typecheck 통과.
+- 2026-11-27 ai-social-intro-overflow: qa(OpenRouter deepseek) 크레딧 부족으로 1회차 QA 2회 실패("requires more credits … can only afford 42191"). Bryan 결정: 남은 QA는 helper로 대체.
+- 2026-11-27 ai-social-intro-overflow: helper QA 1회차 PASS(보고서가 저장소에 없는 함수 인용 — 신뢰도 낮음, coder가 실측으로 #3 반박 확인)·낮음 수정 2회차, 2회차 PASS(낮음 2) → 3회차. 오케스트레이터 diff 직접 검토(문장 내용 불변·결정적 분리). coder sed -i 시도 실패 1회·빈 heredoc 1회(파일 불변) 기록.
+- 2026-11-27 ai-social-intro-overflow: 3회차 PASS(한도, helper). 남은 낮음 2(설치를 진행/완료 회고형 문장도 분리, 동기 3개 이상이면 3번째가 새 절 첫 문장) 수용. 최종 1687 테스트·typecheck 통과.
