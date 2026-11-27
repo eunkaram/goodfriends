@@ -6,13 +6,13 @@ import { buildPersonaPromptPrefix } from '../llm/persona-prompt.js';
 import { ReasoningTruncatedError } from '../llm/thinking.js';
 import { AI_TELL_BAN_TEXT, parseRegeneratedTitle } from './outline.js';
 import type { AgentPersona } from '../types.js';
-import { TITLE_GUIDE, getBlogStyle, loadBlogStyles, renderStyleBlock, pickFrame, type BlogStyle } from '../personas/blog-styles.js';
+import { TITLE_GUIDE, getBlogStyle, loadBlogStyles, renderStyleBlock, pickFrame, DEFAULT_BLOG_STYLE, type BlogStyle, type Register } from '../personas/blog-styles.js';
 import {
-  REWRITE_DUPLICATE_THRESHOLD, addedConnectives, claimsDiffer, numberTokens, findAbsenceClaim, isSoftReason, brokenCommandReasons, buildFactBundles, distinctDomains, findAiTells, cjkMixReasons, hasExperienceClaim, findStyleViolations, headingViolations, isNearDuplicate, polishDraft, restatementScore, anchoredRestatement, crossAnchoredRestatement, settingAnchorShared, rareTokens, sentenceSimilarity,
+  REWRITE_DUPLICATE_THRESHOLD, classifyEnding, isFragmentSentence, addedConnectives, claimsDiffer, numberTokens, findAbsenceClaim, isSoftReason, brokenCommandReasons, buildFactBundles, distinctDomains, findAiTells, cjkMixReasons, hasExperienceClaim, findStyleViolations, headingViolations, isNearDuplicate, polishDraft, restatementScore, anchoredRestatement, crossAnchoredRestatement, settingAnchorShared, rareTokens, sentenceSimilarity,
   startsDangling, titleViolations, unitKey, isHeadingEcho, isPredicateOnlyHeadingEcho, isLooseHeadingEcho, normalizeSynonyms, isEchoFiller, fixTerms, stepPrefixStripped, fixOpinionMarkerGlue, TITLE_RULES_TEXT, isSentenceLikeHeading, isViewpointHeading, defaultHeadingFor, isDefaultHeading, type PolishReport,
 } from './quality.js';
 import { findDefaultConflictsDetailed, isTenseNote, TENSE_REASON_PREFIX, tenseDistortReason } from './tense.js';
-import { conformRegister, fixRegister, type RegisterFixReport } from './register-fix.js';
+import { conformRegister, finalRegisterSweep, fixRegister, type RegisterFixReport } from './register-fix.js';
 import { attributionViolations, cardSourceKind, detectSourceKind, usedSourceKinds, sourceKindViolations, type SourceKind } from './source-kind.js';
 import { extractCommandCandidates } from './readme.js';
 import { commandFragmentOf, earlierTextOf, findLostReferents, findPremiseLost, referentUnresolved, splitCommandFragments, type CommandFragmentFix } from './context-fragment.js';
@@ -1135,10 +1135,18 @@ const ROLE_LABEL = { intro: '도입(왜 이 글을 쓰나)', tradeoff: '장단�
  * 블로그 글은 설명·연결·의견(voice) 문장이 많아 "마커 달린 문장 비율"로는 폐기하지 않는다(voice 문장 수는 보지 않는다).
  * factStats(마지막 평가에서 fact 문장 수·위반 수)가 주어지면 fact 문장 중 검증을 통과한 비율이 MIN_FACT_PASS_RATIO 미만일 때 폐기한다.
  */
-export function finalGate(draft: Draft, cards: Map<string, CardRef>, opts: { sources?: ResearchSource[]; factStats?: { total: number; failed: number } } = {}): string[] {
+export function finalGate(draft: Draft, cards: Map<string, CardRef>, opts: { sources?: ResearchSource[]; factStats?: { total: number; failed: number }; register?: Register } = {}): string[] {
   const sentences = listSentences(draft).map((u) => u.sentence);
   const reasons: string[] = [];
   if (sentences.length === 0) return ['본문 문장이 없다'];
+  // 발행 직전 말투 검사: 음슴체(페르소나 말투가 음슴체가 아닐 때)와 끝나지 않은 조각 문장은 발행하지 않는다
+  if (opts.register) {
+    const prose = sentences.filter((x) => !x.code);
+    const eum = opts.register !== 'eumseum' ? prose.filter((x) => classifyEnding(x.text) === 'eumseum') : [];
+    if (eum.length > 0) reasons.push(`말투 위반: 음슴체 문장 ${eum.length}개가 남았다(${eum.slice(0, 2).map((x) => `"${x.text.slice(0, 30)}"`).join(', ')})`);
+    const frag = prose.filter((x) => isFragmentSentence(x.text));
+    if (frag.length > 0) reasons.push(`끝나지 않은 조각 문장 ${frag.length}개가 남았다(${frag.slice(0, 2).map((x) => `"${x.text.slice(0, 30)}"`).join(', ')})`);
+  }
   const srcUrl = (id: string) => opts.sources?.[(parseSourceNo(id) ?? 0) - 1]?.url;
   if (opts.factStats && opts.factStats.total > 0) {
     const passed = opts.factStats.total - opts.factStats.failed;
@@ -1889,6 +1897,11 @@ async function applyFixes(
       // 병합문 끝맺음은 적용·기록 전에 코드 register로 교정한다(교정 불가면 그대로 — 거절하지 않는다). review.merges의 기록이 본문 문장과 같아지게
       if (style) {
         const mk = /^([\s\S]*?)((?:\s*\[(?:F|S)\d+\])*)\s*$/.exec(text);
+        // 병합문이 끝나지 않은 조각이면 병합을 거절한다(원 문장 유지 — 조각을 적용했다가 가지치기로 묶음 전체가 사라지지 않게)
+        if (mk && isFragmentSentence(mk[1])) {
+          note('rejected', '병합문이 끝나지 않은 조각(종결어미 없음)');
+          continue;
+        }
         const c = mk ? conformRegister(mk[1], style.register) : null;
         if (c && mk) text = `${c}${mk[2]}`;
       }
@@ -4941,12 +4954,16 @@ export async function verifyDraft(
     }
     applyDeterministicFixes(d, review, style);
   };
+  /** 말투 검사 기준: 문체 프로필이 없는 페르소나도 기본 말투로 조각·음슴체 검사를 돌린다 */
+  const registerOf: Register = style?.register ?? DEFAULT_BLOG_STYLE.register;
   const gated = (d: Draft): VerifyResult => {
     // 마무리: 새 사실 없이 다듬기·중복 제거만 하므로 검수 뒤에 해도 안전하다. 제거 후에도 최종 관문을 다시 통과해야 한다.
     clearOrphanMarks(d);
     const polished = polishDraft(d, { bundleOf, mergeShortParagraphs: true });
     mergePolish(polished.report);
     draft = polished.draft;
+    // 발행 직전 말투 안전망: 다듬기·병합 뒤에도 음슴체(합니다체 대상)·연결어미 조각 문장이 남지 않게 LLM 없이 한 번 더 교정·삭제
+    const sweepReasons = finalRegisterSweep(draft, registerOf, review, { eumseumOnly: !style }); // 문체 프로필이 없으면 평서·해요체는 건드리지 않고 음슴체·조각만 처리
     // 삭제·병합·다듬기로 문단 첫 문장이 된 문장의 이음 접속어 공통 정리(입력 글에서 이미 첫 문장이던 것은 유지)
     syncConnectiveChanges(review, stripOrphanedLeadConnectives(draft, inputFirstTexts));
     review.sentences = syncReviewSentences(review.sentences, draft); // 본문에 남은 문장의 판정만
@@ -4957,7 +4974,7 @@ export async function verifyDraft(
     if (draft.sections.length < MIN_SECTIONS_AFTER_REPAIR && inputDraft.sections.length >= MIN_SECTIONS_AFTER_REPAIR) {
       return discard([`검증 뒤 남은 섹션이 ${draft.sections.length}개 < ${MIN_SECTIONS_AFTER_REPAIR}개`]);
     }
-    const g = finalGate(draft, cards, { sources: bundle.sources, factStats });
+    const g = [...finalGate(draft, cards, { sources: bundle.sources, factStats, register: registerOf }), ...sweepReasons];
     return g.length === 0 ? { status: 'passed', draft, reasons: [], review } : discard(g);
   };
   /** 의견·한계 섹션 보강(필요할 때만 LLM 호출) 후 최종 관문 */

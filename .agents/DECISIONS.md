@@ -119,3 +119,11 @@
 - 2026-11-26 ai-social-stage-budget: 1회차 PASS. 남은 낮음 3(내부 catch가 OptionalSkipped 삼켜 skippedStages 미기록·중첩 필수 단계 기록이 skipped로 읽힘·중첩 calls 이중 집계) 2회차로 수정. (세션 재시작으로 coder 중단→같은 에이전트 재개)
 - 2026-11-26 ai-social-stage-budget: 2회차 PASS. 남은 낮음 4(isRunControl 8곳 테스트 없음·title-frame catch가 OptionalSkipped 삼킴·중간 거절 기록 문구·onSkip 없는 경로 구조) 마지막 3회차로 수정.
 - 2026-11-26 ai-social-stage-budget: 3회차 PASS(한도). 남은 낮음 2(소스 가드가 느슨한 비교·rethrow 삭제를 못 잡음 — 동작 테스트 없는 사이트 11곳, cross-repeat 테스트 이름 공백 1자 변경) 수용. coder가 테스트 파일에 heredoc 추가(QA가 온전함 확인) — 기록. 최종 1346 테스트·typecheck 통과.
+- 2026-11-26 START=075f008 (closing-register, Bryan '음슴체는 쓰지 말라고 했는데?? 수정해' 지시로 계획 승인 갈음)
+- 2026-11-26 ai-social-closing-register: 1회차 FAIL — 보통 #1(명사 조각 미구현)·#2(연결어미 변형 19/25 미탐)·#3(조각 완결 LLM 결과 미검증 채택)·#4(안전망 삭제로 정상 글 폐기)·#5(음슴체 0개 미보장), 낮음 #6~#10 함께 2회차. 판정을 '완결 종결어미가 아니면 조각'으로 뒤집고 완결은 재검증 앞 단계로 옮기도록 지시.
+- 2026-11-26 ai-social-closing-register: 2회차 FAIL — 보통 #1(평서체 완결 종결 ~더라 등 조각 오탐→글 폐기 가능), 낮음 #2(영문·버전·인용·괄호 끝 조각 미탐)·#3(라벨 콜론 앞 공백)·#4(안전망 삭제 뒤 지시어 문장)·#5(조각 병합문 적용) 함께 마지막 3회차. coder가 sed -i 1회 실행(변경 없음, 이후 Edit) — 기록.
+- 2026-11-26 ai-social-closing-register: 3회차 FAIL(한도) — 보통 #1(안전망 지시어 연쇄 삭제가 정상 문장까지 지움→글 폐기)·#2(평서·해체 완결 어미 화이트리스트 구멍, 현 페르소나엔 da 없음), 낮음 #3~#6. 4장: Bryan에게 4회차 여부 질문.
+- 2026-11-26 ai-social-closing-register: Bryan 4회차 허용. 안전망 연쇄 삭제 제거(지시어 뒤 문장은 앞 단계 repairOrphans, 최종엔 폐기), 반말·평서 어미 보강, 낮음 #3~#6 함께.
+- 2026-11-26 ai-social-closing-register: 4회차 FAIL — 보통 #1(URL 정규식이 한글 삼켜 'https://…/a입니다.' 정상문 조각 오판→삭제·폐기, 회귀)·#2('~니까'·'~길래'를 완결로 봐 조각 잔존, 회귀), 낮음 #3·#4. Bryan에게 다시 질문.
+- 2026-11-26 ai-social-closing-register: Bryan 5회차 허용(보통 #1·#2만, 낮음 #3·#4는 알려진 한계로 수용).
+- 2026-11-26 ai-social-closing-register: 5회차 PASS. 남은 낮음 5(한글·IDN URL 단독 줄 조각 판정 — 렌더 뒤 붙어 실경로 미도달, 단독 '그러니까.' 조각, URL 회귀 파이프라인 테스트 없음, 수용 한계 2: 반말 완결 오탐 7·문단 경계 지시어 폐기) 수용. 최종 1539 테스트·typecheck 통과.

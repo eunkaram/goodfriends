@@ -46,6 +46,7 @@
 | ai-social-voice-meta | 근거 없는 빈 voice·메타 문장 정리(편집자 meta 삭제 거절 완화, 남의 경향 일반화 판정, 단독 '참고로 …언급합니다') (pfDlGcIHonQ 후속 2026-11-26) | 완료(3회차) | qa | .agents/qa/ai-social-voice-meta-3.md |
 | ai-social-truncation-retry | reasoning 응답이 토큰 상한·빈 답으로 끊기면 상한을 늘려 재시도, 회복 가능한 단계는 단계만 다시(글 전체 폐기 방지) (LM Studio 실패 후속 2026-11-26) | 완료(3회차) | qa | .agents/qa/ai-social-truncation-retry-3.md |
 | ai-social-stage-budget | 단계별 시간·호출 기록, 남은 시간이 적으면 선택 단계(다듬기)를 건너뛰고 필수 검증 시간 확보(deadline 폐기 방지) (LM Studio 실패 후속 2026-11-26) | 완료(3회차) | qa | .agents/qa/ai-social-stage-budget-3.md |
+| ai-social-closing-register | 마무리 지침의 미완결 예시 문구 교체, 연결어미·명사로 끝나는 조각 문장도 말투 위반으로 고치기 (M9yEBLWTdTw 후속 2026-11-26) | 완료(5회차, Bryan 승인) | qa | .agents/qa/ai-social-closing-register-5.md |
 
 ## 작업 상세
 
@@ -213,3 +214,8 @@
 - 배경: LM Studio 0.4 글 2·3번째 시도가 검수(verify) 단계에서 `deadline`(WRITER_DEADLINE_MS 기본 40분)으로 폐기(draft-1795737911264-e25yyw, draft-1795740329597-0sd0vn). 최근 작업들이 verify에 LLM 호출(병합 재시도·맥락 보충·이음 등)을 더했고, 호출 타임아웃이 남은 시간으로 깎여(`timed out after 4803ms`) 마지막 호출들이 연달아 실패.
 - 요구: (1) 단계별(facts·outline·compose·verify 하위 단계·편집자·이미지 등) 경과 시간·LLM 호출 수를 기록(draft review 또는 trace 필드, 대시보드 노출은 선택). (2) 선택 단계(다듬기·병합 재시도·편집자 패스·dedup 추가 판정 등 건너뛰어도 원 문장이 남는 단계)는 남은 시간이 필수 마무리(최종 리뷰·content-gate·발행)에 필요한 예약분보다 적으면 건너뛰고 기록. 예약분은 실측 근거(이번 기록 또는 테스트 모킹 기준)로 설정값화. 필수 검증을 생략해 미검증 문장을 발행하는 경로는 만들지 않는다. (3) 호출 타임아웃이 남은 시간으로 수 초까지 깎이는 경우 그 호출을 보내지 않고 건너뛰기(선택 단계) 또는 즉시 deadline. (4) 회귀 테스트(모킹 시계·예산: 시간 부족 시 선택 단계 생략 후 passed, 필수 단계 시간 부족은 deadline 폐기, 기록 필드 채워짐). 기본 WRITER_DEADLINE_MS 변경이 필요하면 근거와 함께 handoff에 제안(설정 기본값 변경은 해도 됨, 근거 필수).
 - 완료: 회귀 테스트 통과, 단계별 기록 존재, 시간 부족 시 선택 단계 생략으로 글이 deadline 폐기되지 않음, 필수 검증 생략 경로 없음. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-closing-register
+- 배경: M9yEBLWTdTw(draft-1795755200553-e1mma8, gf-local, LM Studio 0.4, 합니다체 페르소나). 본문 마지막 단독 문단이 "최종 판단은 직접 확인해서." — 미완결·음슴체 같은 조각 문장. Bryan: "음슴체는 쓰지 말라고 했는데?? 수정해." 원인: `ai-social/src/personas/blog-styles.ts` CLOSING_GUIDE.generalization이 `"최종 판단은 직접 확인해서"라는 단서`를 따옴표로 주어 모델이 그대로 베낌. 말투 검사(register-fix.ts findRegisterMismatches/conformRegister)는 "~해서."(연결어미)로 끝난 문장을 어느 분류에도 넣지 않아 통과.
+- 요구: (1) CLOSING_GUIDE·blog-styles.json의 예시 문구를 페르소나 말투와 무관한 지시문(따옴표 인용 없이, 또는 말투별 완결 문장)으로 바꿔 미완결 조각을 베끼지 않게. 다른 마무리 지침·프롬프트에도 같은 미완결 인용("~해서", "~하고" 등으로 끝나는 따옴표 예시)이 있으면 함께 정리. (2) 기계 검사: 문장(특히 마지막 문단·단독 문단)이 연결어미(~해서/~하고/~하며/~지만/~는데/~면 등)나 명사·명사형으로 마침표 앞에서 끝나는 조각이면 말투 위반(register 대상)으로 잡아 — 결정적으로 고칠 수 있으면(예: "~해서." → 앞 맥락상 "~해서 내리시기 바랍니다"처럼 억지 생성 금지; 결정적 변환이 없으면) 기존 수정 경로(LLM 고쳐 쓰기·재검증)로, 그것도 실패하면 그 문장 삭제(내용 없는 단서 문장이므로). 코드 줄·제목·소제목·이미지 줄·참고 목록은 제외. 음슴체(~함/~임/~됨/~듯) 기존 교정이 발행 직전 최종 단계에서도 다시 돌아 0개임을 보장(이미 그렇다면 테스트로 고정). (3) 실측 문장 회귀 테스트("최종 판단은 직접 확인해서."가 남지 않음, 정상 합니다체 문장·"~해서 ~합니다" 완결 문장 오탐 없음, 코드 줄 제외).
+- 완료: 회귀 테스트 통과, 지침에서 미완결 인용 제거, 조각 문장이 발행 본문에 남지 않음. `npm test`·`npm run typecheck` 통과.

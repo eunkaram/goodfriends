@@ -1235,9 +1235,81 @@ export function classifyEnding(text: string): EndingClass | null {
   if (!t) return null;
   if (/(?:습니다|ㅂ니다|입니다|됩니다|합니다|습니까|ㅂ니까|십시오|니다)$/.test(t)) return 'hapsyo';
   if (/(?:요|죠|지요)$/.test(t)) return 'haeyo';
-  if (/(?:음|슴|함|임|됨|듯|봄)$/.test(t)) return 'eumseum';
+  if (/(?:음|슴|함|임|됨|듯|봄|움|큼|듦)$/.test(t)) return 'eumseum';
   if (/다$/.test(t)) return 'da';
   return null;
+}
+
+/**
+ * 문장이 끝나지 않은 조각인가(연결어미·명사·관형형으로 끊긴 문장). 판정을 뒤집어, 말투와 무관하게 "완결 종결어미"로 끝나지 않으면 조각이다.
+ * 완결: classifyEnding이 분류하는 합니다/해요/평서/음슴 어미, 또는 ~네·~지·~군·~구나·~거든·~잖아·~자.
+ * (음슴체는 조각이 아니라 말투 위반이라 별도로 다룬다.)
+ * 제외: 코드 줄·명령·URL·이미지·참고·목록 표지(-*•·①1.)·소제목형(라벨: 값)·질문·인용/백틱/괄호/숫자·영문으로 끝난 문장.
+ */
+export function isFragmentSentence(text: string): boolean {
+  let t = text.replace(/\[(?:F|S)\d+\]/g, '').replace(/\s+/g, ' ').trim();
+  if (!t) return false;
+  if (/^[$>]/.test(t) || /^!\[/.test(t)) return false;
+  t = t.replace(/https?:\/\/[A-Za-z0-9\-._~:/?#@!$&*+,;=%]+/g, '').replace(/\s+/g, ' ').trim(); // URL은 걷어낸 나머지로 판정. URL 문자 집합은 ASCII로 제한(URL 직후 한글 서술어를 삼키지 않는다)
+  if (!t) return false;
+  if (/^(?:[-*•·▪◦‣○●■□▶▷※→]|[①-⑳⑴-⒇ⓐ-ⓩ]|\(?\d+[.)]|\(?[a-zA-Z가-힣][.)])\s*/.test(t)) return false; // 목록 표지
+  if (/^(?:사진|이미지|그림|출처|참고|참고 자료|링크|관련 글)\s*[:：]/.test(t)) return false; // 이미지·참고 줄
+  if (/[?？]\s*$/.test(t)) return false;
+  const hasTerminal = /[.!…]\s*$/.test(t);
+  if (!hasTerminal && /^[^:：.!?]{1,30}[:：]\s/.test(t)) return false; // 소제목형(라벨: 값, 라벨에 공백 허용: "문제 1: …")
+  // 끝의 따옴표·괄호 묶음·구두점을 걷어낸 몸통으로 판정한다("독자 몫(v2)." → "독자 몫", '"직접 확인".' → "직접 확인", '"열려 있습니다."' → "열려 있습니다")
+  let stripped = t.replace(/\p{Extended_Pictographic}/gu, '').replace(/[ㅋㅎㅠㅜ]+/g, '');
+  for (let guard = 0; guard < 6; guard++) {
+    const next = stripped
+      .replace(/[\s.!…~]+$/g, '')
+      .replace(/\s*[(（][^()（）]*[)）]$/, '')
+      .replace(/\s*\[[^\[\]]*\]$/, '')
+      .replace(/["“”'‘’「」『』]+$/, '');
+    if (next === stripped) break;
+    stripped = next;
+  }
+  if (!stripped) return false;
+  if (/[?？`]$/.test(stripped)) return false; // 질문·백틱(코드)으로 끝남
+  const last = stripped.slice(-1);
+  if (!(last >= '가' && last <= '힣')) {
+    // 영문·숫자로 끝나면 한국어 술어가 없는 "~은/는 X." 주제+명사 구조일 때만 조각("지원 버전은 v1.0.0."). 그 밖(코드 식별자 등)은 판정하지 않는다
+    // 마지막 "~은/는" 뒤가 영문·숫자·기호 토큰과 나열 조사(와/과/및/또는/랑)뿐이면 명사구 끝("지원 범위는 macOS와 Linux.", "가격은 $5.", '문서는 "README".')
+    const topics = [...stripped.matchAll(/[가-힣](?:은|는)\s+/g)];
+    const at = topics.length > 0 ? topics[topics.length - 1].index! + topics[topics.length - 1][0].length : -1;
+    if (at < 0) return false;
+    const rest = stripped.slice(at);
+    return rest.replace(/[A-Za-z0-9$%#@+._\-/:,&*"'“”‘’]+/g, '').replace(/\s*(?:와|과|및|또는|랑|이나|나)\s*/g, '').trim() === '';
+  }
+  if (classifyEnding(stripped)) return false;
+  // 완결 종결어미 화이트리스트(합니다·해요·~다 외): ~네·~지·~군·~구나·~거든·~잖아·~자, 평서·해체 ~더라·~리라·~어라·~이야·~거야·~이냐·~걸·~할게 등
+  if (endsWithColloquialComplete(stripped)) return false;
+  return true;
+}
+
+const hangulJong = (c: string | undefined): number => (c && c >= '가' && c <= '힣' ? (c.charCodeAt(0) - 0xac00) % 28 : -1);
+
+/**
+ * 평서·해체·반말·옛말투 완결 어미(합니다·해요·~다 밖). 어간+어미 조합을 받침·모음 규칙으로 받는다.
+ * 일부러 제외: "~던데"·"~더라고"(연결 가능), "~하게"(부사형과 구분 불가), "~이만", 명사로 흔한 끝(독자의 자·분야의 야·이해·주소 등).
+ */
+function endsWithColloquialComplete(s: string): boolean {
+  // 연결어미 예외를 완결 판정보다 먼저: ~니까(설치하니까)·~길래·~기에. 단 ㅂ니까(합니까·입니까·습니까)는 완결 의문
+  if (/니까$/.test(s)) return hangulJong(s[s.length - 3]) === 17;
+  if (/(?:길래|기에)$/.test(s)) return false;
+  if (/(?:가지|목적지|여지|소지|종지|경지|산지|기지|거주지|원산지|한지|중지|사지)$/.test(s)) return false; // 명사로 끝난 "~지"("세 가지")
+  // 고정 어미: 네·지·군·구나·구먼·구려·구만·거든·잖아·까(~ㄹ까)·냐·걸·더라·리라·어라·아라·여라·해라·하라·거라·너라·렴·려무나·려나·는가·인가·던가·은가
+  if (/(?:네|지|군|구나|구먼|구려|구만|거든|잖아|까|냐|걸|더라|리라|어라|아라|여라|해라|하라|거라|너라|렴|려무나|려나|는가|인가|던가|은가|한가)$/.test(s)) return true;
+  // 청유·약속: ~자(하자·보자·가자·읽자…)·~마(하마·주마·보마·가마·오마)·~세(하세·해 보세·가세…)·~소(하소·보소·가소…)·~오(하오·이오·겠소 …)
+  if (/(?:하자|보자|가자|읽자|먹자|쓰자|하마|주마|보마|가마|오마|(?:하|보|가|오|읽|쓰|먹|드|들)세|(?:하|보|가|오|드|먹|읽)소|하오|이오|렇소|겠소|했소|았소|었소|있소|없소)$/.test(s)) return true;
+  // ~ㄹ래·~ㄹ게(할래·볼래·올래·갈래 / 할게·볼게·올게·줄게): 앞 음절 받침이 ㄹ이거나 "을래·을게"
+  const n = s.length;
+  if (n >= 2 && (s[n - 1] === '래' || s[n - 1] === '게') && (hangulJong(s[n - 2]) === 8 || s[n - 2] === '을')) return true;
+  // 과거·추측 + 어(했어·됐어·였어·봤어·겠어 …), 형용사·존재 어간 + 아/어/야(좋아·맞아·괜찮아·있어·없어·같아·아니야·알아·몰라)
+  if (/(?:았|었|였|했|됐|갔|왔|봤|썼|겠|랐|났|쳤|줬|켰)어$/.test(s)) return true;
+  if (/(?:좋아|맞아|괜찮아|있어|없어|알아|같아|싫어|많아|적어|작아|짧아|빨라|느려|쉬워|어려워|아니야|이야|거야|몰라)$/.test(s)) return true;
+  // 단독 구어: 그래·어때·이래·저래·그러게·글쎄
+  if (/(?:그래|어때|이래|저래|그러게|글쎄|봐|줘)$/.test(s)) return true;
+  return false;
 }
 
 /** 말투 불일치로 볼 최소 문장 수·비율(이 이상일 때만 불일치 문장들을 위반으로 올린다). */
@@ -1289,12 +1361,16 @@ export function findStyleViolations(draft: Draft, style: StyleProfileLike): Map<
         if (cls) {
           classified++;
           if (cls !== style.register && !acceptableMix(style.register, cls, sent.text)) mism.push(k);
+          // 음슴체는 비율과 무관하게 항상 위반(페르소나 말투로 허용하지 않는다)
+          if (cls === 'eumseum' && style.register !== 'eumseum') add(k, `문체 프로필: 음슴체(~함/~임/~됨/~듯)는 쓰지 않는다 — 이 문장만 끝맺음을 ${style.register}로 고칠 것`);
+        } else if (isFragmentSentence(sent.text)) {
+          add(k, '문체 프로필: 끝나지 않은 조각 문장(연결어미·명사로 끊김) — 서술어까지 글의 말투로 끝맺은 완결 문장으로 고치고, 내용이 없는 단서 문장이면 삭제');
         }
       })
     )
   );
   if (mism.length >= REGISTER_MISMATCH_MIN && classified > 0 && mism.length / classified >= REGISTER_MISMATCH_RATIO) {
-    for (const k of mism) add(k, `문체 프로필: 글 전체 종결 말투를 ${style.register}로 일관해야 한다(이 문장만 어미를 맞춰 고칠 것)`);
+    for (const k of mism) if (!(out.get(k) ?? []).some((r) => r.includes('음슴체'))) add(k, `문체 프로필: 글 전체 종결 말투를 ${style.register}로 일관해야 한다(이 문장만 어미를 맞춰 고칠 것)`);
   }
   return out;
 }
