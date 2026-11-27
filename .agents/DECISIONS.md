@@ -140,3 +140,6 @@
 - 2026-11-27 ai-social-section-fit: 1회차 FAIL — 보통 #1(실측 정상 절 Unified KV Cache 2문장 의심·보정 프롬프트 변경 유도), 낮음 #2~#6(offTopic 중복·예산 미확인·기록 값·시간 부족 시 기록 불일치·moveTo 문자열) 함께 2회차. coder python 편집 1회(QA 흔적 없음 확인) — 기록.
 - 2026-11-27 ai-social-section-fit: 2회차 FAIL — 보통 #1(이웃 1낱말 겹침 완화로 문제 절 미탐)·#2(어휘 다른 정상 글 오탐), 낮음 #3. 마지막 3회차: 의심은 재현율 우선(고유명 공유만 흐름 인정), 오탐은 판정 보수화+소제목 보정 조건(topic·원 핵심 낱말 유지)으로 무해화.
 - 2026-11-27 ai-social-section-fit: 3회차 PASS(한도). 남은 낮음 5(같은 고유명 공유 오배정 덩어리 미탐, 판정이 offTopic+topic 주면 정상 소제목도 덧붙여 바뀔 수 있음 — 프롬프트 보수화에 의존, 이동 경로 재진술 검사 없음, 거절된 호출도 calls 집계, 보정 테스트가 직접 잠그지 못함) 수용. 최종 1630 테스트·typecheck 통과.
+- 2026-11-27 START=9bd2fa60754be7a0372ff92d54cd1bca70d2f2a0 (pqTydHVCmRc 후속 3작업 승인: cross-near-repeat·setting-alias·version-anchor)
+- 2026-11-27 ai-social-cross-near-repeat: 1회차 PASS(낮음 4: 주석 위치·술어 다른 같은 수치 오탐·대기열되므 조각·통합 테스트 없음) → 2회차 수정. 2회차 PASS(낮음 6) → 3회차 수정. coder sed -i 1회·cat>>heredoc 1회 — QA 파일 무결성 확인, 기록.
+- 2026-11-27 ai-social-cross-near-repeat: 3회차 PASS(한도). 남은 낮음 3(목록 밖 큐잉 활용형 조각 — 병합 전환 방향이라 무해, 표지 없는 같은 수치·다른 주장 후보 — LLM keep·mergeLosses가 방어, cond 선택이 ratio 아닌 정렬 첫 항목) 수용. 최종 1645 테스트·typecheck 통과.

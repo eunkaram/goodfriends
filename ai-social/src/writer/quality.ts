@@ -349,7 +349,33 @@ export const SYNONYM_TABLE: [RegExp, string][] = [
   [/명령어/g, '명령'],
   [/메타\s?데이터/g, '메타데이터'],
   [/\blogs?\b/gi, '로그'], // docker logs ↔ "로그와 상태 점검"(절 적합성 검사의 소제목 낱말 겹침)
+  // 대기열≡큐잉≡큐≡queue(요청 대기): "대기열에 들어갑니다" ↔ "큐잉되므로". 한글 낱말 안의 "큐"(큐브·큐레이션)는 건드리지 않는다
+  [/\bqueu(?:e(?:d|s|ing)?|ing)\b/gi, '대기열'],
+  // 긍정 활용형(큐잉되므로·큐잉합니다)은 통째로 낱말 하나로 — "대기열되므" 같은 조각을 만들지 않는다. 그 밖의 어미(큐잉되지 않습니다)는 뒤를 먹지 않고 보존한다("대기열 되지 않습니다")
+  [/큐잉(?:되어서|되어|돼서|되므로|되면|되며|되고|되는|되도록|됩니다|된다|된|하여서|하여|해서|하므로|하면|하며|하고|하는|하도록|합니다|한다|한)/g, '대기열'],
+  [/큐잉(?=[되돼하])/g, '대기열 '],
+  [/큐잉/g, '대기열'],
+  [/(?<![가-힣A-Za-z])큐(?=[이가을를은는에의와과로도만]|\s|$|[.,])/g, '대기열'],
 ];
+
+/**
+ * 조건-결과 쌍 표지(동의어 정규화 뒤): 같은 쌍을 두 문장이 모두 가지면 표현이 달라도 같은 주장 후보다.
+ * 'limit-queue' = "요청이 한계·설정 수를 넘으면 대기열에 들어간다/큐잉된다". 주어(요청)와 넘음 표지와 대기열이 모두 있어야 한다.
+ */
+export function conditionResultPairs(text: string): Set<string> {
+  const t = normalizeSynonyms(text);
+  const out = new Set<string>();
+  if (/요청/.test(t) && /(?:넘어서|넘으|넘는|넘어|초과|도달|한계|한도|상한)/.test(t) && /대기열/.test(t)) out.add('limit-queue');
+  return out;
+}
+/** 두 문장이 같은 조건-결과 쌍을 공유하고 숫자·부정이 맞서지 않으면 true */
+export function sharesConditionResult(a: string, b: string): boolean {
+  const pa = conditionResultPairs(a);
+  if (pa.size === 0) return false;
+  const pb = conditionResultPairs(b);
+  if (![...pa].some((x) => pb.has(x))) return false;
+  return !claimsDiffer(a, b);
+}
 /** 동의어 표로 낱말을 대표형으로 바꾼다(재진술 후보 점수·내용어 손실 비교용, 본문은 바꾸지 않는다). */
 export function normalizeSynonyms(text: string): string {
   let t = text;
@@ -423,7 +449,8 @@ export function anchoredRestatement(a: string, b: string): { candidate: boolean;
 /** 드문 토큰: 코드 식별자·플래그(identifierTokens) + 수치+단위("35개", "8GB", "30%"). 절 간 반복 후보를 고를 때 두 문장이 공유하는 개수를 센다. */
 export function rareTokens(s: string): Set<string> {
   const out = identifierTokens(s);
-  for (const m of s.normalize('NFKC').matchAll(/(\d+(?:\.\d+)?)\s?(개|가지|종|배|%|퍼센트|명|건|회|초|분|ms|[KMGT]B)(?![가-힣A-Za-z])|(\d+(?:\.\d+)?)(개|가지|종|배|명|건|회)/gi)) out.add(`${m[1] ?? m[3]}${(m[2] ?? m[4]).toLowerCase()}`);
+  // 용량 단위(GB 등)는 조사가 붙어도("12GB를 초과") 수치+단위로 본다. 다른 단위는 한글이 바로 붙으면("5분기") 제외
+  for (const m of s.normalize('NFKC').matchAll(/(\d+(?:\.\d+)?)\s?(?:(개|가지|종|배|%|퍼센트|명|건|회|초|분|ms)(?![가-힣A-Za-z])|([KMGT]B)(?![A-Za-z]))|(\d+(?:\.\d+)?)(개|가지|종|배|명|건|회)/gi)) out.add(`${m[1] ?? m[4]}${(m[2] ?? m[3] ?? m[5]).toLowerCase()}`);
   return out;
 }
 

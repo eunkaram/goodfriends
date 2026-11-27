@@ -8,7 +8,7 @@ import { AI_TELL_BAN_TEXT, parseRegeneratedTitle } from './outline.js';
 import type { AgentPersona } from '../types.js';
 import { TITLE_GUIDE, getBlogStyle, loadBlogStyles, renderStyleBlock, pickFrame, DEFAULT_BLOG_STYLE, type BlogStyle, type Register } from '../personas/blog-styles.js';
 import {
-  REWRITE_DUPLICATE_THRESHOLD, classifyEnding, isFragmentSentence, addedConnectives, claimsDiffer, differsOnlyByVersion, numberTokens, findAbsenceClaim, isSoftReason, brokenCommandReasons, buildFactBundles, distinctDomains, findAiTells, cjkMixReasons, hasExperienceClaim, findStyleViolations, headingViolations, isNearDuplicate, polishDraft, attachContinuationParagraphs, clearSplitMarks, restatementScore, anchoredRestatement, crossAnchoredRestatement, settingAnchorShared, rareTokens, sentenceSimilarity,
+  REWRITE_DUPLICATE_THRESHOLD, classifyEnding, isFragmentSentence, addedConnectives, claimsDiffer, differsOnlyByVersion, numberTokens, findAbsenceClaim, isSoftReason, brokenCommandReasons, buildFactBundles, distinctDomains, findAiTells, cjkMixReasons, hasExperienceClaim, findStyleViolations, headingViolations, isNearDuplicate, polishDraft, attachContinuationParagraphs, clearSplitMarks, restatementScore, anchoredRestatement, crossAnchoredRestatement, sharesConditionResult, settingAnchorShared, rareTokens, sentenceSimilarity,
   normalizeForeignUnits, normalizeForeignUnitsOutsideCode, startsDangling, startsAsContinuation, titleViolations, unitKey, isHeadingEcho, isPredicateOnlyHeadingEcho, isLooseHeadingEcho, normalizeSynonyms, isEchoFiller, fixTerms, stepPrefixStripped, fixOpinionMarkerGlue, TITLE_RULES_TEXT, isSentenceLikeHeading, isViewpointHeading, defaultHeadingFor, isDefaultHeading, type PolishReport,
 } from './quality.js';
 import { findDefaultConflictsDetailed, isTenseNote, TENSE_REASON_PREFIX, tenseDistortReason } from './tense.js';
@@ -3085,6 +3085,16 @@ function leavesDangling(sec: Draft['sections'][number], u: { p: number; q: numbe
   return !!next && !next.code && startsDangling(next.text);
 }
 
+/** 절 안 고유명+수치단위 공유 후보의 최소 2-gram 포함도(일반 기준 0.6보다 낮고 앵커 기준과 같다) */
+export const SECTION_NAME_UNIT_MIN_OVERLAP = 0.4;
+/** 같은 고유명·수치 쌍이 같은 주장이려면 공유해야 하는 한글 내용어(결과·술어 포함) 수 */
+export const SECTION_NAME_UNIT_MIN_KO_SHARED = 3;
+/** 두 문장이 공유하는 한글 내용어 수(영문 이름·식별자 제외 — 고유명만 같고 서술이 다른 쌍을 거른다) */
+function sharedKoreanContentWords(a: string, b: string): number {
+  const ko = (t: string) => contentWords(normalizeSynonyms(t)).filter((w) => /[가-힣]/.test(w));
+  return sharedContentWords(ko(a), ko(b));
+}
+
 /**
  * 절 안 재진술 후보: 같은 절의 명령·코드 줄이 아닌 문장 쌍(명령 줄·코드 줄을 사이에 둔 앞뒤 문장 포함)을 글자 2-gram 포함도·Dice로 비교한다(restatementScore, 기준은 quality.ts RESTATE_*).
  * 뒤 문장마다 점수가 가장 높은 앞 문장 하나를 후보로 낸다(지워질 쪽은 뒤 문장이 기본, 지우면 지시어 시작 문장이 남는 경우만 앞 문장). 숫자·부정 표지가 다른 쌍은(claimsDiffer) 서로 다른 주장이라 뺀다(단 부정 표지만 다르고 keywordRestates가 같은 사실 대응으로 보는 쌍은 후보로 올린다).
@@ -3103,6 +3113,10 @@ export function sectionRestatementCandidates(draft: Draft): VoiceDupCandidate[] 
           // 세부(숫자·식별자)를 되풀이하되 한쪽에만 버전 번호가 더 붙은 쌍은 앵커 기준으로 후보에 올린다
           const an = anchoredRestatement(units[i].text, units[j].text);
           if (an.candidate) sc = { ...sc, overlap: an.overlap, shared: an.shared, candidate: true };
+          // 같은 고유명·수치+단위(GPT-OSS·12GB)를 2개 이상 공유하고 숫자가 서로 맞서지 않는 쌍은 포함도가 0.6에 못 미쳐도("초과"↔"이상" 같은 어휘 차이) 후보로 올린다
+          else if (sc.overlap >= SECTION_NAME_UNIT_MIN_OVERLAP && !claimsDiffer(units[i].text, units[j].text) && sharedKoreanContentWords(units[i].text, units[j].text) >= SECTION_NAME_UNIT_MIN_KO_SHARED && crossAnchoredRestatement(units[i].text, units[j].text).candidate) sc = { ...sc, candidate: true };
+          // 같은 조건-결과 쌍(요청이 한계를 넘으면 대기열)을 표현만 달리 쓴 쌍
+          else if (sharesConditionResult(units[i].text, units[j].text)) sc = { ...sc, overlap: Math.max(sc.overlap, 0.01), shared: Math.max(sc.shared, 1), candidate: true };
           // 부정 표지만 달라 갈린 쌍(부정 조건↔"~까지"처럼 표현만 다른 같은 사실, 핵심어 재진술·숫자 동일)도 후보로 올린다 — 삭제·병합 여부는 LLM 판정·기존 검사가 정한다
           else if (claimsDiffer(units[i].text, units[j].text) && keywordRestates(units[i].text, units[j].text)) sc = { ...sc, overlap: Math.max(sc.overlap, 0.01), shared: Math.max(sc.shared, 1), candidate: true };
           else continue;
@@ -3161,7 +3175,7 @@ export function crossSectionRestatementCandidates(draft: Draft): VoiceDupCandida
   let summaryUsed = false;
   for (let j = 0; j < units.length; j++) {
     const cur = units[j];
-    const found: { i: number; shared: number; ratio: number; anchored: boolean }[] = [];
+    const found: { i: number; shared: number; ratio: number; anchored: boolean; cond: boolean }[] = [];
     for (let i = 0; i < j; i++) {
       const prev = units[i];
       if (prev.s >= cur.s) continue;
@@ -3182,15 +3196,25 @@ export function crossSectionRestatementCandidates(draft: Draft): VoiceDupCandida
           if (sh >= minShared && r >= minRatio) { shared = sh; ratio = r; }
         }
       }
+      // 같은 조건-결과 쌍(요청이 한계를 넘으면 대기열≡큐잉)을 표현만 달리 쓴 쌍: 내용어 겹침이 모자라도 후보
+      // (조건-결과 쌍은 cond로 표시해 뒤 문장당 슬롯 1개를 보장한다 — 정렬 우선권은 주지 않아 다른 후보의 슬롯을 독점하지 않는다)
+      let cond = false;
+      if (sharesConditionResult(prev.sent.text, cur.sent.text)) { shared = Math.max(shared, 2); ratio = Math.max(ratio, restatementScore(prev.sent.text, cur.sent.text).overlap, 0.3); cond = true; }
       if (shared === 0) continue;
-      found.push({ i, shared, ratio, anchored });
+      found.push({ i, shared, ratio, anchored, cond });
     }
     if (found.length === 0) continue;
     if (cur.s === concl && isVoiceSentence(cur.sent) && isJudgmentVoice(cur.sent.text) && !summaryUsed) { summaryUsed = true; continue; }
     // 뒤 문장마다 겹침이 가장 큰 앞 문장 최대 CROSS_MAX_PER_LATER개(첫 후보가 keep이면 다음 후보를 판정한다 — 도입 문장과 먼저 짝지어져 같은 요지의 뒤 절 문장이 판정 안 되는 것을 막는다).
     // 같은 뒤 문장이 앞 후보에서 이미 정리되면 뒤 후보는 applyDupCandidates가 건너뛴다
     found.sort((x, y) => Number(y.anchored) - Number(x.anchored) || y.ratio - x.ratio || y.shared - x.shared || x.i - y.i);
-    for (const best of found.slice(0, CROSS_MAX_PER_LATER)) {
+    // 조건-결과 쌍은 뒤 문장당 가장 겹침 큰 1개만 슬롯을 보장받고, 나머지 슬롯은 기존 순서(설정 앵커 → 겹침 비율)로 채운다
+    const picks: typeof found = [];
+    const bestCond = found.find((x) => x.cond);
+    if (bestCond) picks.push(bestCond);
+    for (const x of found) { if (picks.length >= CROSS_MAX_PER_LATER) break; if (!x.cond) picks.push(x); }
+    picks.sort((x, y) => found.indexOf(x) - found.indexOf(y));
+    for (const best of picks) {
       const prev = units[best.i];
       const curRef = { s: cur.s, p: cur.p, q: cur.q };
       const prevRef = { s: prev.s, p: prev.p, q: prev.q };
@@ -3201,7 +3225,7 @@ export function crossSectionRestatementCandidates(draft: Draft): VoiceDupCandida
         const inHeading = (s: number) => { const h = (draft.sections[s].heading ?? '').toLowerCase().replace(/[^a-z0-9]/g, ''); return keys.some((k) => k.length >= 3 && h.includes(k)); };
         swap = inHeading(cur.s) && !inHeading(prev.s);
       }
-      out.push({ later: swap ? prevRef : curRef, earlier: swap ? curRef : prevRef, shared: best.shared, ratio: best.ratio, ...(best.anchored ? { anchored: true } : {}), ...(swap ? { swapped: true } : {}) });
+      out.push({ later: swap ? prevRef : curRef, earlier: swap ? curRef : prevRef, shared: best.shared, ratio: best.ratio, ...(best.anchored || best.cond ? { anchored: true } : {}), ...(swap ? { swapped: true } : {}) });
     }
   }
   return out;

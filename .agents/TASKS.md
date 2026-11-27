@@ -51,6 +51,9 @@
 | ai-social-para-split | 문단 첫 문장이 앞 문단에 기대는 주어 없는 이어짐(요청마다…/이전 응답 ID를…) 원인 수정·병합 (2cVsTG13o7s 후속 2026-11-27) | 완료(3회차) | qa | .agents/qa/ai-social-para-split-3.md |
 | ai-social-intro-restate | 절 간 같은 서술 반복(GUI 의존 없이 서버 네이티브로 패키징)·도입 번역투(이미지를 넘어) 정리 (2cVsTG13o7s 후속 2026-11-27) | 완료(3회차) | qa | .agents/qa/ai-social-intro-restate-3.md |
 | ai-social-section-fit | 소제목과 맞지 않는 절 내용(/v1/chat·권한 키가 CLI 절에) 재배치 또는 소제목 보정 (2cVsTG13o7s 후속 2026-11-27) | 완료(3회차) | qa | .agents/qa/ai-social-section-fit-3.md |
+| ai-social-cross-near-repeat | 절 간 근접 중복(VRAM 12GB 이상 요구·요청 한계 넘으면 대기열/큐잉) 검출·정리 (pqTydHVCmRc 후속 2026-11-27) | 완료(3회차) | qa | .agents/qa/ai-social-cross-near-repeat-3.md |
+| ai-social-setting-alias | 같은 설정의 두 이름(n_parallel ≡ Max Concurrent Predictions)을 다른 설정처럼 따로 소개하지 않기 (pqTydHVCmRc 후속 2026-11-27) | 진행 | qa | |
+| ai-social-version-anchor | 제품 버전 없이 쓰인 빌드 번호("MLX 엔진의 경우 빌드 2에서")에 원문 버전(0.4.2) 붙이기 (pqTydHVCmRc 후속 2026-11-27) | 진행 | qa | |
 
 ## 작업 상세
 
@@ -243,3 +246,18 @@
 - 배경: 2cVsTG13o7s(draft-1795759887193-qkt9uz, gf-local, LM Studio 0.4). 초안은 `curl -s http://127.0.0.1:3013/api/drafts/draft-1795759887193-qkt9uz`로 읽지 말고, 오케스트레이터가 저장한 사본 `/private/tmp/claude-503/-Users-server-src-goodfriends/4a16ebf1-c468-4dde-ae1a-5c797535edd4/scratchpad/draft-lms6.json`을 읽는다(review 필드 포함). 소제목 "서버 배포 및 CLI 사용 흐름" 절에 "/v1/chat 엔드포인트는 stateful 방식으로 작동합니다", 이전 응답 ID, 권한 키(Permission keys)·Settings > Server 탭 문장이 섞임 — 소제목과 무관한 REST API·권한 내용.
 - 요구: (1) 원인 확인(개요의 카드 배정, 작성, 이동 단계). (2) 절 내용-소제목 적합성 검사: 문장이 소제목·절 주제와 맞지 않고 다른 절과 더 맞으면 그 절로 이동(기존 planFactMoves 등 재사용), 맞는 절이 없고 문장이 2개 이상 모이면 소제목을 내용에 맞게 보정(기존 소제목 재생성 경로, 예: "서버 배포·CLI와 상태 유지 API")하거나 새 절 분리는 하지 않는다. 결정적 신호(소제목 키워드·카드 배정) 우선, 필요 시 LLM 판정 1회(예산·선택 단계 규칙 준수). (3) 실측 회귀 테스트, 정상 절 오탐 없음.
 - 완료: 실측 /v1/chat·권한 키 문장이 맞는 절로 가거나 소제목이 내용을 포함, 정상 절 영향 없음, 이동 뒤 지시 대상·문단 연결 유지. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-cross-near-repeat
+- 배경: pqTydHVCmRc(draft-1795775513379-en252t, gf-local, LM Studio 0.4). 초안 사본 `/private/tmp/claude-503/-Users-server-src-goodfriends/4a16ebf1-c468-4dde-ae1a-5c797535edd4/scratchpad/draft-lms7.json`(review 포함, API로 읽지 말 것). "성능 측정 조건과 한계점" 절: 문단2 "GPT-OSS 20B 모델은 VRAM 사용량이 12GB를 초과하여 병렬 확장이 제한될 수 있습니다." ↔ 문단4 "특히 GPT-OSS 20B 모델이 VRAM 12GB 이상을 요구하는 점을 고려하면, … 병렬 처리 확장이 제한될 가능성이 높습니다." (같은 절 안 반복). 또 "Continuous Batching" 절 "설정된 동시 요청 수를 넘어서면 대기열에 들어갑니다." ↔ 한계 절 "요청 한계를 넘으면 큐잉되므로, …" (절 간, 대기열≡큐잉 동의어).
+- 요구: (1) 기존 재진술 검사(절 안·절 간 restate, CROSS 후보, 편집자 repeat)가 왜 놓쳤는지 원인 확인. (2) 같은 고유명+같은 수치+단위(20B·12GB)를 공유하는 주장 쌍, 동의어(대기열/큐잉/큐/queue) 정규화 후 같은 조건-결과 쌍을 후보로 올려 병합·삭제(기존 판정·mergeLosses 경로 재사용, 정보 손실 금지). (3) 실측 회귀 테스트와 정상 글 오탐 방지 테스트(같은 수치가 다른 주장에 쓰인 경우 유지).
+- 완료: 실측 두 쌍이 각각 한 번만 남거나(정보 보존 병합) 후보로 올라 처리됨, 다른 주장 오삭제 없음. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-setting-alias
+- 배경: 같은 초안. "Continuous Batching과 KV Cache 설정" 절 문단1 "n_parallel 값을 설정하여 병렬 슬롯을 지정할 수 있으며, 기본값은 4입니다." 와 문단2 "두 가지 주요 설정은 Max Concurrent Predictions와 Unified KV Cache입니다. Max Concurrent Predictions는 … 최대 요청 수를 제한합니다." 가 같은 설정을 두 설정처럼 소개. 원문(LM Studio 0.4.0 블로그·0.4.2 changelog, 초안 review/sources에 저장된 본문)이 둘을 같은 설정(별칭)으로 쓰는지 먼저 확인.
+- 요구: (1) 원문 근거로 별칭 관계 확인(원문에 "X (Y)"·"X, also called Y"·같은 문장 안 동격 등). 원문이 별칭으로 쓰지 않으면 코드 변경 없이 handoff에 근거와 함께 보고. (2) 별칭이면: 원문에서 결정적으로 별칭 쌍을 추출해 작성/편집 단계에 "같은 설정" 안내를 주고, 본문에서 별칭 두 이름이 각각 따로 정의되면 편집자 지적 또는 결정적 병합 후보로(정보 손실 금지). (3) 회귀 테스트·오탐 방지 테스트(별칭 아닌 두 설정).
+- 완료: 실측 원문에서 별칭 쌍 추출, 본문에서 둘을 다른 설정처럼 소개하는 경우 검출·정리 경로 존재. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-version-anchor
+- 배경: 같은 초안. "MLX 엔진의 경우 빌드 2에서 mlx-engine 1.0.0을 통해 연속 배치 처리 지원이 추가되었습니다." — 원문은 LM Studio 0.4.2 Build 2(changelog). 제품 버전 없이 "빌드 N"만 남아 어느 버전인지 모호.
+- 요구: (1) 원인(사실 카드·작성 단계에서 버전이 떨어지는 지점) 확인. (2) 본문에 제품 버전 없이 "빌드 N"/"Build N"이 나오고 근거 원문(사실 카드·소스)에 "<버전> Build N"이 하나로 특정되면 결정적으로 "<버전> 빌드 N"으로 보강(이미 앞에 버전이 있으면 그대로, 원문에서 특정 불가하면 건드리지 않음). (3) 회귀·오탐 방지 테스트.
+- 완료: 실측 문장이 "0.4.2 빌드 2"(또는 동등) 포함, 버전이 이미 있는 문장·특정 불가 경우 불변. `npm test`·`npm run typecheck` 통과.
