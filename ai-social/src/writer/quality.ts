@@ -637,6 +637,8 @@ export interface PolishReport {
   removedAnnouncements?: string[];
   /** 짧게 끊긴 문단을 합쳐 줄어든 문단 수(문장 변경 없음) */
   mergedParagraphs?: number;
+  /** 주어 없는 이어짐 문장을 앞 문단에 붙인 문장 수 */
+  attachedContinuations?: number;
 }
 
 export interface PolishOptions {
@@ -644,6 +646,10 @@ export interface PolishOptions {
   bundleOf?: (id: string) => string;
   /** true면 같은 섹션의 짧은 문단(각 2문장 이하) 3개 이상 연속을 합친다(검증을 다 마친 최종 단계에서만) */
   mergeShortParagraphs?: boolean;
+  /** true면 주어 없는 이어짐 문장이 문단 첫머리면 앞 문단에 붙인다(검수 전 원문 문단 구조는 건드리지 않도록 최종 단계에서만) */
+  attachContinuations?: boolean;
+  /** attachContinuations 때 분할 출처 외에 붙여도 되는 문장(검수 중 삭제·병합으로 새로 문단 첫머리가 된 문장 등) */
+  attachEligible?: (s: DraftSentence) => boolean;
 }
 
 /**
@@ -707,6 +713,16 @@ export function polishDraft(input: Draft, opts: PolishOptions = {}): { draft: Dr
   draft.sections = draft.sections
     .map((sec) => ({ ...sec, paragraphs: sec.paragraphs.filter((p) => p.length > 0) }))
     .filter((sec) => sec.paragraphs.length > 0);
+  // 분할·삭제·이동으로 주어 없는 이어짐 문장이 문단 첫머리가 됐으면 앞 문단에 붙인다(섹션 안에서만)
+  if (opts.attachContinuations) {
+    let attached = 0;
+    for (const sec of draft.sections) {
+      const r = attachContinuationParagraphs(sec.paragraphs, { eligible: opts.attachEligible });
+      attached += r.moved;
+      sec.paragraphs = r.paragraphs;
+    }
+    if (attached > 0) report.attachedContinuations = attached;
+  }
   if (opts.mergeShortParagraphs) {
     let merged = 0;
     for (const sec of draft.sections) {
@@ -717,6 +733,108 @@ export function polishDraft(input: Draft, opts: PolishOptions = {}): { draft: Dr
     if (merged > 0) report.mergedParagraphs = merged;
   }
   return { draft, report };
+}
+
+// ── 주어 없는 이어짐 문장 문단 붙이기 ───────────────────────────────
+
+const CONTINUATION_PRED_RE = /(?:하며|하고|하여|해서|해도|하면서|하면서도|되며|되고|되어|되면서|으며|으면서|이며|이고|가며|오며|나며|라며|며|면서|면서도|므로|는데|은데|지만|으나|고)$/;
+/** '고'로 끝나는 흔한 명사(연결어미 ~고로 오판하지 않는다) */
+const NOUN_GO_RE = /^(?:보고|광고|최고|재고|통고|신고|예고|경고|공고|선고|원고|상고|부고|사고|홍보고|고)$/;
+/** 앞 문장을 가리키는 지시·연속 수식어(문단 첫 낱말이 이것이면 목적어로 시작해도 앞 문장을 잇는 것으로 본다) */
+const ANAPHORIC_FIRST_RE = /^(?:이전|앞서|해당|위|동일|같은|이|그|각|이러한|그러한|이와|그와)$|마다$/;
+const SUBJECT_TOKEN_RE = /(?:은|는|이|가|도|께서|에는|에서는|으로는|로는|와는|과는)$/;
+/** 문단을 새로 여는 순서·범위 부사(주어 없이도 새 문단 시작으로 자연스럽다) */
+const STEP_ADVERB_RE = /^(?:이제|먼저|우선|보통|이후|그다음|다음|그럼|곧|바로|그리고|또)$/;
+
+/** 이미지 줄("(이미지: …)")·코드 줄: 문단 경계를 넘어 붙이지 않는 문장 */
+export function isBlockSentence(x: DraftSentence): boolean {
+  return !!x.code || /^[(（]?\s*(?:이미지|사진|그림)\s*[:：]/.test(x.text.trim());
+}
+
+/**
+ * 문단 첫 문장이 주어·주제 없이 앞 문장의 대상을 잇는 이어짐 후보인가(넓은 판정: 분할 경계 회피용).
+ * 첫 서술어가 연결어미(~하며·~하고·~하여·~해서·~해도·~가며·~면서·~므로·~는데·~지만·~고 …)이고, 그 서술어까지의 낱말에 주어·주제 표지(은·는·이·가·도·에는…)가 없을 때 true.
+ * 코드 줄·URL·목록 표지로 시작하는 문장과 "~에 따르면,"·"~위해서는" 같은 문두 부사구로 시작하는 정상 문단 시작은 아니다.
+ */
+export function startsAsContinuation(text: string): boolean {
+  const t = text.replace(/\[(?:F|S)\d+\]/g, '').replace(/\s+/g, ' ').trim();
+  if (!t || /^[$>!`'"“‘(\[#*•·-]|^https?:/.test(t) || /^\d+[.)]\s/.test(t)) return false;
+  for (const raw of t.split(' ')) {
+    const tok = raw.replace(/[,，、]+$/, '');
+    if (!tok) continue;
+    if (NOUN_GO_RE.test(tok)) continue; // "보고·광고·최고·재고"처럼 '고'로 끝나는 명사는 연결어미가 아니다
+    if (CONTINUATION_PRED_RE.test(tok)) return true;
+    if (/(?:없이|같이|달리)$/.test(tok)) continue; // "~없이"의 이는 주격이 아니라 부사형 어미
+    if (SUBJECT_TOKEN_RE.test(tok)) return false;
+    if (/[.!?。]$/.test(raw)) return false; // 연결어미 서술어 없이 문장이 끝나면 자기 완결
+  }
+  return false;
+}
+
+/**
+ * 좁은 판정(이미 끊긴 문단을 붙일 때): 넓은 판정에 더해, 첫 낱말이 영문·숫자로 시작하는 고유명사(Docker를·Ollama를),
+ * 장소·수단 부사어(~에서·~에·~으로·~부터), 순서 부사(이제·먼저…)면 새 문단을 여는 단계 문장으로 보고 이어짐으로 치지 않는다.
+ */
+export function isStrongContinuation(text: string): boolean {
+  const t = text.replace(/\[(?:F|S)\d+\]/g, '').replace(/\s+/g, ' ').trim();
+  if (!startsAsContinuation(t)) return false;
+  const toks = t.split(' ').map((x) => x.replace(/[,，、]+$/, '')).filter(Boolean);
+  const first = toks[0];
+  if (/^[A-Za-z0-9]/.test(first)) return false;
+  if (/(?:에서|에게|에|으로|로|부터|까지)$/.test(first) || STEP_ADVERB_RE.test(first)) return false;
+  // 목적어(을·를)로 시작하는 단계 문장: 첫 낱말이 바로 목적어("쿠버네티스를 설치하고 …")이거나, 목적어 구가 여러 낱말이고 서술어가 2개 이상 나열되며
+  // 앞 문장을 가리키는 수식어(이전·해당·~마다…)로 시작하지 않으면 새 문단을 여는 단계 문장이다.
+  // 실측 두 쌍은 "요청마다"(~마다)·"이전 응답 ID를"(이전)이 앞 문장을 가리키는 낱말이라 계속 이어짐이다.
+  const objAt = toks.findIndex((x) => /[을를]$/.test(x));
+  const predAt = toks.findIndex((x) => CONTINUATION_PRED_RE.test(x) && !NOUN_GO_RE.test(x));
+  if (objAt >= 0 && (predAt < 0 || objAt < predAt)) {
+    if (objAt === 0) return false;
+    const preds = toks.filter((x) => CONTINUATION_PRED_RE.test(x) && !NOUN_GO_RE.test(x)).length + (/[.!?。]?$/.test(t) && /(?:니다|요|다)[.!?。]?$/.test(t) ? 1 : 0);
+    if (preds >= 2 && !ANAPHORIC_FIRST_RE.test(first)) return false;
+  }
+  return true;
+}
+
+/**
+ * 한 섹션의 문단 배열에서, 문단 첫 문장이 이어짐 문장(isStrongContinuation)이면 그 문장(과 바로 뒤 이어짐 문장들)을 앞 문단 끝으로 옮긴다.
+ * 코드·이미지 줄 문단은 경계로 보고 넘지 않는다. 합친 문단이 max(기본 4)문장을 넘으면 붙이지 않는다.
+ * onlySplitOrigin(기본 true)이면 splitLongParagraphs가 낸 분할 경계(문장 splitStart 표식)에서만 붙인다 — LLM이 직접 나눠 쓴 문단은 건드리지 않는다.
+ * 새 배열을 돌려주고 문장은 그대로다. 옮긴 문장 수를 같이 돌려준다.
+ */
+export function attachContinuationParagraphs(
+  paragraphs: DraftSentence[][],
+  opts: { onlySplitOrigin?: boolean; max?: number; eligible?: (s: DraftSentence) => boolean } = {},
+): { paragraphs: DraftSentence[][]; moved: number } {
+  const onlySplit = opts.onlySplitOrigin ?? true;
+  // 분할 출처(splitStart) 외에 호출부가 허용하는 문장(예: 삭제·병합 뒤 새로 문단 첫머리가 된 문장)
+  const allowed = (x: DraftSentence) => !onlySplit || !!x.splitStart || !!opts.eligible?.(x);
+  const max = opts.max ?? 4;
+  const out: DraftSentence[][] = [];
+  let moved = 0;
+  for (const para of paragraphs) {
+    const prev = out.at(-1);
+    if (!prev || prev.length === 0 || prev.some(isBlockSentence) || para.some(isBlockSentence)) {
+      out.push(para.slice());
+      continue;
+    }
+    let k = 0;
+    while (k < para.length && allowed(para[k]) && isStrongContinuation(para[k].text)) k++;
+    // 분할 출처 경계에서 붙이면 1문장 꼬리가 남는 경우(분할 폴백)는 붙이지 않는다
+    const tail = k > 0 && k < para.length && para.length - k === 1 && !!para[0].splitStart;
+    if (k === 0 || tail || prev.length + k > max) {
+      out.push(para.slice());
+      continue;
+    }
+    prev.push(...para.slice(0, k));
+    moved += k;
+    if (k < para.length) out.push(para.slice(k));
+  }
+  return { paragraphs: out, moved };
+}
+
+/** 분할 출처 표식(splitStart)을 지운다(발행 본문에 남기지 않는 내부 표식). */
+export function clearSplitMarks(draft: Draft): void {
+  for (const sec of draft.sections) for (const para of sec.paragraphs) for (const x of para) delete x.splitStart;
 }
 
 // ── 짧게 끊긴 문단 합치기 ───────────────────────────────────────────

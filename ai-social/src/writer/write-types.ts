@@ -6,7 +6,7 @@ import type { ChatMessage, ChatOptions } from '../llm/llm-client.js';
 import { config } from '../config.js';
 import type { StageRunner } from './budget.js';
 import type { FactCard, ResearchBundle, ResearchSource } from './types.js';
-import { polishSentenceText, tidyText } from './quality.js';
+import { isBlockSentence, polishSentenceText, startsAsContinuation, tidyText } from './quality.js';
 import { SOURCE_KIND_LABEL, detectSourceKind, type SourceKind } from './source-kind.js';
 
 export interface WriterLlm {
@@ -194,6 +194,8 @@ export interface DraftSentence {
    * 원문(근거 카드의 출처 텍스트)에 있는 명령만 허용한다 — verify가 글자 그대로 대조한다.
    */
   code?: boolean;
+  /** 내부 표식: splitLongParagraphs가 긴 문단을 나누며 새 문단의 첫머리로 만든 문장(분할 출처). 최종 단계가 이 경계에서만 이어짐 문장을 앞 문단에 붙이고 지운다. */
+  splitStart?: boolean;
   /** 내부 표식: 바로 앞 문장이 지워진 문장(문맥 이음 후보). verify가 이음 단계 뒤에 지운다. */
   orphaned?: boolean;
   /** 내부 표식: 섹션 첫 문장이 지워져 이 문장이 새 첫 문장이 됨(지시어 여부와 무관하게 이음 대상). */
@@ -300,17 +302,58 @@ export function splitLongParagraphs(paragraphs: DraftSentence[][], max = MAX_PAR
       out.push(para);
       continue;
     }
-    const chunks = Math.ceil(para.length / 3);
-    const base = Math.floor(para.length / chunks);
-    let extra = para.length % chunks;
+    const n = para.length;
+    const chunks = Math.ceil(n / 3);
+    const base = Math.floor(n / chunks);
+    let extra = n % chunks;
+    const equal: number[] = [];
+    for (let c = 0; c < chunks; c++) equal.push(base + (extra-- > 0 ? 1 : 0));
+    const sizes = chooseSplitSizes(para, chunks, max) ?? equal;
     let i = 0;
-    for (let c = 0; c < chunks; c++) {
-      const size = base + (extra-- > 0 ? 1 : 0);
-      out.push(para.slice(i, i + size));
+    sizes.forEach((size, c) => {
+      const chunk = para.slice(i, i + size);
+      if (c > 0 && chunk[0]) chunk[0].splitStart = true; // 분할 출처 표식(최종 단계의 이어짐 붙이기 범위)
+      out.push(chunk);
       i += size;
-    }
+    });
   }
   return out;
+}
+
+/** 이어짐 후보 문장 앞에서 끊는 경계의 벌점(다른 모든 편차 비용보다 크다) */
+const CONTINUATION_CUT_COST = 1000;
+
+/**
+ * 분할 경계 선택: 같은 문단 수(chunks)에서 문단 크기를 2~max로 두고, 균등 분할에서 덜 벗어나면서(1문장 꼬리 없이)
+ * 주어 없는 이어짐 문장(startsAsContinuation) 앞에서는 끊지 않는 조합을 고른다. 주어·주제·지시어로 시작하는 문장 앞 경계가 자연스러우므로
+ * 이어짐 후보 앞만 벌점이다. 이어짐 앞을 피하는 조합이 없으면 null(호출부가 균등 분할 유지).
+ */
+function chooseSplitSizes(para: DraftSentence[], chunks: number, max: number): number[] | null {
+  const n = para.length;
+  const target = n / chunks;
+  const memo = new Map<string, { cost: number; sizes: number[] } | null>();
+  const solve = (i: number, c: number): { cost: number; sizes: number[] } | null => {
+    const key = `${i}:${c}`;
+    if (memo.has(key)) return memo.get(key)!;
+    let best: { cost: number; sizes: number[] } | null = null;
+    if (c === 1) {
+      const size = n - i;
+      if (size >= 2 && size <= max) best = { cost: (size - target) ** 2, sizes: [size] };
+    } else {
+      for (let size = Math.min(max, n - i - 2 * (c - 1)); size >= 2; size--) {
+        const rest = solve(i + size, c - 1);
+        if (!rest) continue;
+        const next = para[i + size];
+        const cut = isBlockSentence(next) ? 0 : startsAsContinuation(next.text) ? CONTINUATION_CUT_COST : 0;
+        const cost = (size - target) ** 2 + cut + rest.cost;
+        if (!best || cost < best.cost) best = { cost, sizes: [size, ...rest.sizes] };
+      }
+    }
+    memo.set(key, best);
+    return best;
+  };
+  const r = solve(0, chunks);
+  return r && r.cost < CONTINUATION_CUT_COST ? r.sizes : null;
 }
 
 /** `$ 명령 [F3]` 한 줄 → 명령 문장(마커는 cardIds로). 명령 줄이 아니면 null. 백틱은 걷어내지만 URL·마침표는 보존한다. */

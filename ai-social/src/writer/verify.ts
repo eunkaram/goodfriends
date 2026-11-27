@@ -8,7 +8,7 @@ import { AI_TELL_BAN_TEXT, parseRegeneratedTitle } from './outline.js';
 import type { AgentPersona } from '../types.js';
 import { TITLE_GUIDE, getBlogStyle, loadBlogStyles, renderStyleBlock, pickFrame, DEFAULT_BLOG_STYLE, type BlogStyle, type Register } from '../personas/blog-styles.js';
 import {
-  REWRITE_DUPLICATE_THRESHOLD, classifyEnding, isFragmentSentence, addedConnectives, claimsDiffer, numberTokens, findAbsenceClaim, isSoftReason, brokenCommandReasons, buildFactBundles, distinctDomains, findAiTells, cjkMixReasons, hasExperienceClaim, findStyleViolations, headingViolations, isNearDuplicate, polishDraft, restatementScore, anchoredRestatement, crossAnchoredRestatement, settingAnchorShared, rareTokens, sentenceSimilarity,
+  REWRITE_DUPLICATE_THRESHOLD, classifyEnding, isFragmentSentence, addedConnectives, claimsDiffer, numberTokens, findAbsenceClaim, isSoftReason, brokenCommandReasons, buildFactBundles, distinctDomains, findAiTells, cjkMixReasons, hasExperienceClaim, findStyleViolations, headingViolations, isNearDuplicate, polishDraft, attachContinuationParagraphs, clearSplitMarks, restatementScore, anchoredRestatement, crossAnchoredRestatement, settingAnchorShared, rareTokens, sentenceSimilarity,
   normalizeForeignUnits, normalizeForeignUnitsOutsideCode, startsDangling, titleViolations, unitKey, isHeadingEcho, isPredicateOnlyHeadingEcho, isLooseHeadingEcho, normalizeSynonyms, isEchoFiller, fixTerms, stepPrefixStripped, fixOpinionMarkerGlue, TITLE_RULES_TEXT, isSentenceLikeHeading, isViewpointHeading, defaultHeadingFor, isDefaultHeading, type PolishReport,
 } from './quality.js';
 import { findDefaultConflictsDetailed, isTenseNote, TENSE_REASON_PREFIX, tenseDistortReason } from './tense.js';
@@ -4926,6 +4926,7 @@ export async function verifyDraft(
         ? { removedHeadingEchoes: [...(review.polish?.removedHeadingEchoes ?? []), ...(r.removedHeadingEchoes ?? [])] }
         : {}),
       ...((review.polish?.mergedParagraphs ?? 0) + (r.mergedParagraphs ?? 0) > 0 ? { mergedParagraphs: (review.polish?.mergedParagraphs ?? 0) + (r.mergedParagraphs ?? 0) } : {}),
+      ...((review.polish?.attachedContinuations ?? 0) + (r.attachedContinuations ?? 0) > 0 ? { attachedContinuations: (review.polish?.attachedContinuations ?? 0) + (r.attachedContinuations ?? 0) } : {}),
     };
   };
   const ctx: FixCtx = { sources: bundle.sources, limits: deps.sourceLimits };
@@ -4959,13 +4960,26 @@ export async function verifyDraft(
   const gated = (d: Draft): VerifyResult => {
     // 마무리: 새 사실 없이 다듬기·중복 제거만 하므로 검수 뒤에 해도 안전하다. 제거 후에도 최종 관문을 다시 통과해야 한다.
     clearOrphanMarks(d);
-    const polished = polishDraft(d, { bundleOf, mergeShortParagraphs: true });
+    // 입력 글에서 이미 문단 첫 문장이던 것(LLM이 쓴 구조)은 붙이지 않고, 삭제·병합으로 새로 문단 첫머리가 된 문장만 분할 출처와 함께 붙이기 대상으로 한다
+    const attachEligible = (x: DraftSentence) => !inputFirstTexts.has(firstKey(x.text));
+    const polished = polishDraft(d, { bundleOf, mergeShortParagraphs: true, attachContinuations: true, attachEligible });
     mergePolish(polished.report);
     draft = polished.draft;
     // 발행 직전 말투 안전망: 다듬기·병합 뒤에도 음슴체(합니다체 대상)·연결어미 조각 문장이 남지 않게 LLM 없이 한 번 더 교정·삭제
     const sweepReasons = finalRegisterSweep(draft, registerOf, review, { eumseumOnly: !style }); // 문체 프로필이 없으면 평서·해요체는 건드리지 않고 음슴체·조각만 처리
     // 삭제·병합·다듬기로 문단 첫 문장이 된 문장의 이음 접속어 공통 정리(입력 글에서 이미 첫 문장이던 것은 유지)
     syncConnectiveChanges(review, stripOrphanedLeadConnectives(draft, inputFirstTexts));
+    // 접속어 제거·조각 삭제로 주어 없는 이어짐 문장이 문단 첫머리가 됐으면 앞 문단에 다시 붙인다(분할 출처 경계와 삭제·병합으로 새로 첫머리가 된 문장만, 강한 이어짐 판정, 4문장 상한). 그 뒤 분할 표식은 지운다.
+    {
+      let attached = 0;
+      for (const sec of draft.sections) {
+        const r = attachContinuationParagraphs(sec.paragraphs, { eligible: attachEligible });
+        attached += r.moved;
+        sec.paragraphs = r.paragraphs;
+      }
+      if (attached > 0) mergePolish({ removedDuplicates: [], mergedDuplicates: [], tidied: 0, attachedContinuations: attached });
+      clearSplitMarks(draft);
+    }
     review.sentences = syncReviewSentences(review.sentences, draft); // 본문에 남은 문장의 판정만
     if (factStats) review.factStats = factStats;
     const gaps = headingGapsOf(inputDraft, draft);
