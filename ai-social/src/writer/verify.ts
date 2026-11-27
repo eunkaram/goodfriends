@@ -9,7 +9,7 @@ import type { AgentPersona } from '../types.js';
 import { TITLE_GUIDE, getBlogStyle, loadBlogStyles, renderStyleBlock, pickFrame, DEFAULT_BLOG_STYLE, type BlogStyle, type Register } from '../personas/blog-styles.js';
 import {
   REWRITE_DUPLICATE_THRESHOLD, classifyEnding, isFragmentSentence, addedConnectives, claimsDiffer, differsOnlyByVersion, numberTokens, findAbsenceClaim, isSoftReason, brokenCommandReasons, buildFactBundles, distinctDomains, findAiTells, cjkMixReasons, hasExperienceClaim, findStyleViolations, headingViolations, isNearDuplicate, polishDraft, attachContinuationParagraphs, clearSplitMarks, restatementScore, anchoredRestatement, crossAnchoredRestatement, settingAnchorShared, rareTokens, sentenceSimilarity,
-  normalizeForeignUnits, normalizeForeignUnitsOutsideCode, startsDangling, titleViolations, unitKey, isHeadingEcho, isPredicateOnlyHeadingEcho, isLooseHeadingEcho, normalizeSynonyms, isEchoFiller, fixTerms, stepPrefixStripped, fixOpinionMarkerGlue, TITLE_RULES_TEXT, isSentenceLikeHeading, isViewpointHeading, defaultHeadingFor, isDefaultHeading, type PolishReport,
+  normalizeForeignUnits, normalizeForeignUnitsOutsideCode, startsDangling, startsAsContinuation, titleViolations, unitKey, isHeadingEcho, isPredicateOnlyHeadingEcho, isLooseHeadingEcho, normalizeSynonyms, isEchoFiller, fixTerms, stepPrefixStripped, fixOpinionMarkerGlue, TITLE_RULES_TEXT, isSentenceLikeHeading, isViewpointHeading, defaultHeadingFor, isDefaultHeading, type PolishReport,
 } from './quality.js';
 import { findDefaultConflictsDetailed, isTenseNote, TENSE_REASON_PREFIX, tenseDistortReason } from './tense.js';
 import { conformRegister, finalRegisterSweep, fixRegister, type RegisterFixReport } from './register-fix.js';
@@ -1255,11 +1255,11 @@ export function acceptableHeading(raw: string, before: string, allowSentence = f
 }
 
 /** 소제목 하나만 LLM 1회로 다시 짓는다(절 본문·역할·위반 사유 기준, 명사구·짧게·새 사실 없이). 채택 불가면 null. */
-async function regenerateHeading(v: Violation, draft: Draft, persona: AgentPersona, deps: WriterDeps, style?: BlogStyle): Promise<string | null> {
+async function regenerateHeading(v: Violation, draft: Draft, persona: AgentPersona, deps: WriterDeps, style?: BlogStyle, bodyLimit = 8): Promise<string | null> {
   const statement = style?.headingStyle === 'statement';
   if (v.unit.kind !== 'heading') return null;
   const sec = draft.sections[v.unit.s];
-  const body = sec.paragraphs.flat().filter((x) => !x.code).map((x) => x.text.replace(/\[(?:F|S)\d+\]/g, '').trim()).filter(Boolean).slice(0, 8).join('\n');
+  const body = sec.paragraphs.flat().filter((x) => !x.code).map((x) => x.text.replace(/\[(?:F|S)\d+\]/g, '').trim()).filter(Boolean).slice(0, bodyLimit).join('\n');
   const system = `${buildPersonaPromptPrefix(persona, 'post')}
 
 글의 절 소제목 하나를 고치는 중입니다. ${DATA_ONLY_NOTICE}
@@ -2375,6 +2375,8 @@ export interface ReviewReport {
   reinforced?: string[];
   /** 보강 절의 한계 신호 없는 사실 문장을 관련 본문 절로 옮긴 기록 */
   reinforcedMoves?: { sentence: string; from: string; to: string }[];
+  /** 절 내용-소제목 적합성 검사 기록(ai-social-section-fit): 의심 문장 수·LLM 판정 호출·이동한 문장·보정한 소제목 */
+  sectionFit?: SectionFitRecord;
   /** 보강 뒤에도 voice 문장이 없는 의견·한계 섹션(폐기 사유는 아님, 검토용 기록) */
   voiceGaps?: string[];
   /** 마지막 평가의 fact 문장 수·위반 수 */
@@ -2471,6 +2473,24 @@ function restatesAnyOf(text: string, rest: string[]): boolean {
   });
 }
 
+/** 절 하나의 관련도 지표(소제목+본문의 의미 있는 내용어·드문 토큰·출처 표식). 문장을 옮길 절을 고를 때 쓴다. */
+interface MoveTarget { i: number; words: Set<string>; rare: Set<string>; srcs: string[]; cards: string[] }
+function moveTargetOf(sec: DraftSection, i: number): MoveTarget {
+  const text = `${sec.heading ?? ''} ${sec.paragraphs.flat().map((x) => x.text).join(' ')}`;
+  return { i, words: new Set(contentWords(normalizeSynonyms(text)).filter(isMeaningfulMoveWord)), rare: rareTokens(text), srcs: sec.paragraphs.flat().flatMap((x) => x.srcIds ?? []), cards: sec.paragraphs.flat().flatMap((x) => x.cardIds) };
+}
+/** 문장과 절의 관련 점수. 관련 절 조건 미달이면 null. */
+function moveScore(x: DraftSentence, t: MoveTarget, useCards = false): number | null {
+  const cw = contentWords(normalizeSynonyms(x.text)).filter(isMeaningfulMoveWord);
+  const shared = cw.filter((w) => t.words.has(w)).length;
+  const sharedRare = [...rareTokens(x.text)].filter((r) => t.rare.has(r)).length;
+  // useCards(절 적합성 검사): 같은 카드를 근거로 쓴 문장이 그 절에 있으면 같은 출처 표식처럼 본다
+  const sameSrc = (x.srcIds ?? []).filter((id) => t.srcs.includes(id)).length + (useCards ? x.cardIds.filter((id) => t.cards.includes(id)).length : 0);
+  // 관련 절: 드문 토큰(이름·식별자·수치+단위) 공유, 또는 같은 출처 표식 + 의미 있는 내용어 FACT_MOVE_MIN_SHARED개 이상 겹침
+  if (sharedRare === 0 && !(sameSrc > 0 && shared >= FACT_MOVE_MIN_SHARED)) return null;
+  return sharedRare * 1000 + shared * 100 + sameSrc;
+}
+
 /**
  * 보강 tradeoff의 한계 신호 없는 사실 문장 중 고유 정보가 있는 문장을 가장 관련 높은 본문 절(intro·opinion·tradeoff 제외)로 옮길 계획을 세운다.
  * 관련 절 조건 = 소제목+본문과 드문 토큰(rareTokens: 이름·식별자·수치+단위) 1개 이상 공유, 또는 같은 출처 표식(S-id) 공유 + 의미 있는 내용어(일반어·서술 어간 제외) FACT_MOVE_MIN_SHARED개 이상 겹침. 미달이면 옮기지 않는다. 다른 문장의 재진술 후보인 문장도 옮기지 않는다.
@@ -2481,30 +2501,272 @@ export function planFactMoves(paragraphs: DraftSentence[][], sections: DraftSect
   const targets = sections
     .map((sec, i) => ({ sec, i }))
     .filter(({ sec }) => !['intro', 'opinion', 'tradeoff'].includes(sec.role ?? '') && sec.paragraphs.length > 0)
-    .map(({ sec, i }) => {
-      const text = `${sec.heading ?? ''} ${sec.paragraphs.flat().map((x) => x.text).join(' ')}`;
-      return { i, words: new Set(contentWords(normalizeSynonyms(text)).filter(isMeaningfulMoveWord)), rare: rareTokens(text), srcs: sec.paragraphs.flat().flatMap((x) => x.srcIds ?? []) };
-    });
+    .map(({ sec, i }) => moveTargetOf(sec, i));
   const moves: { sentence: DraftSentence; section: number }[] = [];
   const moved = new Set<DraftSentence>();
   for (const x of paragraphs.flat()) {
     if (x.code || isVoiceSentence(x) || LIMIT_SIGNAL_RE.test(x.text) || restatesAnyOf(x.text, rest)) continue;
-    const cw = contentWords(normalizeSynonyms(x.text)).filter(isMeaningfulMoveWord);
-    const rare = rareTokens(x.text);
     let best: { i: number; score: number } | undefined;
     for (const t of targets) {
-      const shared = cw.filter((w) => t.words.has(w)).length;
-      const sharedRare = [...rare].filter((r) => t.rare.has(r)).length;
-      const sameSrc = (x.srcIds ?? []).filter((id) => t.srcs.includes(id)).length;
-      // 관련 절: 드문 토큰(이름·식별자·수치+단위) 공유, 또는 같은 출처 표식 + 의미 있는 내용어 FACT_MOVE_MIN_SHARED개 이상 겹침
-      if (sharedRare === 0 && !(sameSrc > 0 && shared >= FACT_MOVE_MIN_SHARED)) continue;
-      const score = sharedRare * 1000 + shared * 100 + sameSrc;
+      const score = moveScore(x, t);
+      if (score === null) continue;
       if (!best || score > best.score) best = { i: t.i, score };
     }
     if (best) { moves.push({ sentence: x, section: best.i }); moved.add(x); }
   }
   const stay = paragraphs.map((para) => para.filter((x) => !moved.has(x))).filter((para) => para.length > 0);
   return stay.length === 0 ? { stay: paragraphs, moves: [] } : { stay, moves };
+}
+
+// ── 절 내용-소제목 적합성(ai-social-section-fit) ─────────────────────────
+// 원인(2cVsTG13o7s): 개요가 "서버 배포 및 CLI" 절에 REST API(/v1/chat stateful·응답 ID)·권한 키 카드까지 한데 배정했고, 작성·검증·이동 단계 어디에도
+// "문장이 절 소제목·다른 문장과 이어지는가"를 보는 검사가 없었다(planFactMoves는 보강 tradeoff 문장만 옮긴다). 그래서 소제목과 무관한 문장이 그대로 남았다.
+
+export interface SectionFitRecord {
+  /** 결정적 신호로 의심 문장이 2개 이상 잡힌 절 수 */
+  suspectSections: number;
+  /** LLM 판정 호출 수(의심 절이 없으면 0) */
+  calls: number;
+  /** 다른 절로 옮긴 문장 */
+  moves: { sentence: string; from: string; to: string }[];
+  /** 내용에 맞게 보정한 소제목 */
+  headings: { before: string; after: string; sentences: string[] }[];
+  /** 어긋난다고 봤지만 손대지 않은 문장과 이유 */
+  kept: { section: string; sentence: string; note: string }[];
+  note?: string;
+}
+
+/** 적합성 검사 대상 절의 최소 문장 수(코드 줄 제외). 짧은 절은 본문 대부분이 의심 문장이 되기 쉬워 보지 않는다. */
+export const SECTION_FIT_MIN_SENTENCES = 5;
+/** 절에서 의심 문장이 이만큼 이상이어야 LLM 판정 대상(1문장짜리 어긋남은 오탐 위험이 커서 보지 않는다). */
+export const SECTION_FIT_MIN_SUSPECTS = 2;
+/** 의심 문장을 뺀 나머지(절의 본 흐름)가 이만큼은 남아야 한다. */
+export const SECTION_FIT_MIN_REST = 3;
+/** 한 번의 판정 호출에 담는 의심 절 수 상한 */
+export const SECTION_FIT_MAX_SECTIONS = 3;
+
+const FIT_SKIP_ROLES = ['intro', 'opinion', 'tradeoff'];
+const fitEligible = (sec: DraftSection, s: number): boolean => !FIT_SKIP_ROLES.includes(sec.role ?? '') && !(sec.role === undefined && s === 0) && !!sec.heading;
+
+function fitWords(text: string): string[] {
+  // isMeaningfulMoveWord는 "이"로 시작하는 낱말을 서술 어간으로 보고 버리지만 이미지·이벤트 같은 명사는 소제목과의 겹침 근거다
+  return contentWords(normalizeSynonyms(text)).filter((w) => isMeaningfulMoveWord(w) || /^이(?:미지|벤트|름|슈)/.test(w));
+}
+function wordTouches(w: string, set: Set<string>): boolean {
+  if (set.has(w)) return true;
+  if (w.length < 3 || !/^[가-힣]+$/.test(w)) return false; // 부분 일치는 한국어 낱말만(영어는 lms⊂llmster 같은 우연이 생긴다)
+  for (const o of set) if (o.length >= 3 && /^[가-힣]+$/.test(o) && (o.includes(w) || w.includes(o))) return true;
+  return false;
+}
+/** 소제목·문장 겹침으로 인정하지 않는 범용어(이것 하나 겹치는 것은 같은 주제의 증거가 못 된다) */
+const FIT_GENERIC_WORDS = new Set(['방식', '서버', '설정', '엔드포인트', 'api', 'cli', 'gui', '모델', '요청', '응답', '옵션', '파라미터', '탭', '앱', '화면', '데이터', '도구', '서비스', '시스템', '버전', '환경', '명령', '실행', '설치', '구성']);
+/** 고유명으로 보지 않는 범용 영어 낱말 */
+const FIT_GENERIC_NAMES = new Set(['the', 'and', 'for', 'with', 'from', 'this', 'that', 'server', 'servers', 'settings', 'setting', 'api', 'apis', 'chat', 'tab', 'key', 'keys', 'model', 'models', 'engine', 'default', 'request', 'requests', 'cli', 'gui', 'option', 'options', 'mode', 'file', 'files', 'data', 'app', 'text', 'new', 'version', 'build', 'support', 'windows', 'linux', 'mac']);
+
+/** 문장 속 고유명·설정명 후보: 따옴표로 묶은 이름, 영문 토큰(3자 이상, 범용어 제외), 식별자·수치 같은 드문 토큰 */
+function fitNames(text: string): Set<string> {
+  const out = new Set<string>();
+  const t = text.replace(/\[(?:F|S)\d+\]/g, '');
+  for (const m of t.matchAll(/['"“‘]([^'"”’\n]{2,40})['"”’]/g)) out.add(m[1].trim().toLowerCase());
+  for (const w of t.match(/[A-Za-z][A-Za-z0-9._-]*/g) ?? []) {
+    const l = w.toLowerCase();
+    if (l.length >= 3 && !FIT_GENERIC_NAMES.has(l)) out.add(l);
+  }
+  for (const r of rareTokens(t)) out.add(r);
+  return out;
+}
+
+/**
+ * 결정적 신호로 소제목·절 흐름과 이어지지 않는 문장(근거 마커가 있는 사실 문장)을 절마다 모은다. 재현율 우선: 오탐은 판정 LLM·적용 단계(fitSections)가 무해하게 거른다.
+ * 흐름 인정은 두 가지뿐이다: (1) 소제목 낱말 겹침(범용어 제외 1개 또는 2개 이상, 드문 토큰 1개), (2) 같은 절의 다른 문장과 고유명·설정명(영문 토큰·따옴표 이름)을 공유 — 글 제목이나 여러 절에 두루 나오는 이름(제품명)은 제외.
+ * 이웃 문장과 흔한 낱말 1개가 겹치는 정도는 인정하지 않는다. 이어짐 문장은 앞 문장이 의심이면 의심을 물려받고, 앞 문장이 고유명 공유로 인정됐을 때만 인정을 물려받는다. 마커 없는 목소리 문장은 후보에서 빼되(앞 문장의 상태를 그대로 지나감) 의심 덩어리를 끊지 않는다.
+ * 절당 문장 5개 이상(코드 제외)·연속 2문장 이상의 의심 덩어리·본 흐름(의심 제외) 3개 이상일 때만 올린다.
+ */
+export function sectionFitSuspects(draft: Draft): { s: number; sentences: DraftSentence[] }[] {
+  const out: { s: number; sentences: DraftSentence[] }[] = [];
+  // 글 전체에 두루 나오는 이름(제품명 등)은 같은 주제의 증거가 못 된다: 제목에 나오거나 절의 절반(최소 4절) 이상에 나오면 제외
+  const titleNames = fitNames(draft.title);
+  const perSection = draft.sections.map((sec) => fitNames(sec.paragraphs.flat().filter((x) => !x.code).map((x) => x.text).join(' ')));
+  const wide = Math.max(4, Math.ceil(draft.sections.length / 2));
+  const docWide = new Set<string>(titleNames);
+  for (const n of new Set(perSection.flatMap((x) => [...x]))) if (perSection.filter((x) => x.has(n)).length >= wide) docWide.add(n);
+  draft.sections.forEach((sec, s) => {
+    if (!fitEligible(sec, s)) return;
+    const items = sec.paragraphs.flat().filter((x) => !x.code).map((x) => ({ x, words: new Set(fitWords(x.text)), names: new Set([...fitNames(x.text)].filter((n) => !docWide.has(n))), rare: rareTokens(x.text), factual: x.cardIds.length > 0 || !!x.srcIds?.length }));
+    if (items.length < SECTION_FIT_MIN_SENTENCES) return;
+    const hw = new Set(fitWords(sec.heading ?? ''));
+    const hr = rareTokens(sec.heading ?? '');
+    const state: { flag: boolean; recog: 'heading' | 'name' | null }[] = [];
+    items.forEach((it, i) => {
+      const prev = state[i - 1];
+      if (!it.factual) { state.push(prev ? { ...prev } : { flag: false, recog: null }); return; } // 목소리 문장: 후보 아님(앞 문장 상태를 그대로 지나감)
+      if (prev && (startsDangling(it.x.text) || startsAsContinuation(it.x.text))) {
+        if (prev.flag) { state.push({ flag: true, recog: null }); return; } // 의심 문장을 잇는 문장은 같이 의심
+        if (prev.recog === 'name') { state.push({ flag: false, recog: 'name' }); return; } // 고유명 공유로 인정된 문장을 잇는 문장은 같이 인정
+      }
+      const shared = [...it.words].filter((w) => wordTouches(w, hw));
+      if (shared.some((w) => !FIT_GENERIC_WORDS.has(w)) || shared.length >= 2 || [...it.rare].some((r) => hr.has(r))) { state.push({ flag: false, recog: 'heading' }); return; }
+      if (items.some((o, j) => j !== i && [...it.names].some((n) => o.names.has(n)))) { state.push({ flag: false, recog: 'name' }); return; }
+      state.push({ flag: true, recog: null });
+    });
+    // 개요가 어긋난 카드를 한 덩어리로 배정하면 연속한 문장으로 나온다: 연속 2문장 이상인 덩어리만 의심한다(떨어진 한 문장은 문장 수가 적은 정상 절에도 흔하다)
+    const suspects = items.filter((it, i) => it.factual && state[i].flag && (state[i - 1]?.flag || state[i + 1]?.flag));
+    if (suspects.length >= SECTION_FIT_MIN_SUSPECTS && items.length - suspects.length >= SECTION_FIT_MIN_REST) out.push({ s, sentences: suspects.map((it) => it.x) });
+  });
+  return out;
+}
+
+/** 판정 응답 → 어긋난 문장 목록(절·문장 번호는 1부터, moveTo는 절 번호 또는 null). 구조가 틀리면 null. */
+export function parseSectionFitResponse(raw: string): { section: number; sentence: number; moveTo: number | null; topic?: string }[] | null {
+  const data = parseJsonLoose(raw);
+  if (!data || typeof data !== 'object' || !Array.isArray(data.offTopic)) return null;
+  const out: { section: number; sentence: number; moveTo: number | null; topic?: string }[] = [];
+  for (const e of data.offTopic) {
+    const section = fitInt(e?.section);
+    const sentence = fitInt(e?.sentence);
+    if (!e || section === null || sentence === null) return null;
+    if (out.some((o) => o.section === section && o.sentence === sentence)) continue; // 같은 문장을 두 번 가리킨 중복 항목은 첫 항목만(이동이 두 번 일어나지 않게)
+    const topic = typeof e.topic === 'string' ? e.topic.replace(/\s+/g, ' ').trim().slice(0, 40) : '';
+    out.push({ section, sentence, moveTo: fitInt(e.moveTo), ...(topic ? { topic } : {}) });
+  }
+  return out;
+}
+
+/**
+ * 소제목 보정 결과를 채택할 수 있는가: 원 소제목의 핵심 낱말(절반 이상, 최소 1개)을 유지하고 판정이 밝힌 주제(topic)의 낱말을 하나 이상 덧붙인 형태여야 한다.
+ * ("서버 배포 및 CLI 사용 흐름" + 주제 "상태 유지 API" → "서버 배포·CLI와 상태 유지 API"). 통째로 바꾼 소제목·주제가 안 들어간 소제목은 원래 소제목을 유지한다.
+ */
+export function headingKeepsCoreAndTopic(before: string, after: string, topic: string): boolean {
+  const norm = (t: string) => normalizeSynonyms(t).toLowerCase().replace(/\s+/g, '');
+  const a = norm(after);
+  const core = fitWords(before);
+  const kept = core.filter((w) => a.includes(w)).length;
+  if (core.length === 0 || kept < Math.max(1, Math.ceil(core.length / 2))) return false;
+  const topicWords = fitWords(topic);
+  return topicWords.length > 0 && topicWords.some((w) => a.includes(w) && !norm(before).includes(w));
+}
+/** 정수 또는 정수 문자열("4")만 정수로 읽는다. */
+function fitInt(v: unknown): number | null {
+  if (typeof v === 'number') return Number.isInteger(v) ? v : null;
+  if (typeof v === 'string' && /^\s*\d+\s*$/.test(v)) return Number(v);
+  return null;
+}
+
+const plainText = (t: string) => t.replace(/\[(?:F|S)\d+\]/g, '').replace(/\s+/g, ' ').trim();
+
+/**
+ * 절 내용-소제목 적합성: 결정적 의심 문장(sectionFitSuspects)이 있는 절만 LLM 1회로 "이 문장이 소제목·절 흐름과 어긋나는가·맞는 절은 어디인가"를 판정한다.
+ * - 판정이 가리킨 절에 결정적으로도 더 관련 있으면(planFactMoves와 같은 기준: 드문 토큰 공유 또는 같은 출처+내용어 2개) 그 절 끝으로 옮긴다. 지시어로 시작하는 문장이거나 뒤 문장이 지시어 시작이면(문맥 끊김) 옮기지 않는다.
+ * - 맞는 절이 없는 어긋난 문장이 한 절에 2개 이상이면 기존 소제목 재생성(regenerateHeading)으로 소제목이 내용을 포함하게 보정한다(새 절 분리는 하지 않는다).
+ * - 판정 응답이 틀리거나 근거가 부족하면 원문 그대로 둔다. 후보가 없으면 LLM 호출 0.
+ */
+export async function fitSections(
+  draft: Draft,
+  persona: AgentPersona,
+  deps: WriterDeps,
+  style: BlogStyle | undefined,
+  review: { sectionFit?: SectionFitRecord }
+): Promise<Draft> {
+  const all = sectionFitSuspects(draft);
+  const found = all.slice(0, SECTION_FIT_MAX_SECTIONS);
+  const rec: SectionFitRecord = { suspectSections: all.length, calls: 0, moves: [], headings: [], kept: [] };
+  if (found.length === 0) return draft;
+  review.sectionFit = rec;
+  // 호출 예산: 판정 1회 + 소제목 보정(절당 1회)을 쓸 수 있을 만큼 남았을 때만 한다. 한도를 넘기면 RunAborted로 글이 폐기되므로 미리 건너뛴다
+  if (deps.callsLeft && deps.callsLeft() < found.length + 1) {
+    rec.note = `LLM 호출 예산 부족으로 생략(남은 ${deps.callsLeft()}회, 원래 결과 유지)`;
+    return draft;
+  }
+  const label = (s: number) => draft.sections[s].heading ?? `절 ${s + 1}`;
+  const homes = draft.sections.map((sec, s) => ({ sec, s })).filter(({ sec, s }) => fitEligible(sec, s));
+  const numbered = found.map(({ s }) => {
+    const lines = draft.sections[s].paragraphs.flat().filter((x) => !x.code);
+    const sus = new Set(found.find((f) => f.s === s)!.sentences);
+    return `절 ${s + 1} 소제목: ${draft.sections[s].heading}\n${lines.map((x, i) => `  ${s + 1}.${i + 1}${sus.has(x) ? ' (의심)' : ''} ${plainText(x.text)}`).join('\n')}`;
+  });
+  const system = `글의 절 내용-소제목 적합성을 점검하는 중입니다. ${DATA_ONLY_NOTICE}
+각 절에는 소제목과 번호 붙은 문장이 있고, "(의심)"은 소제목·다른 문장과 낱말이 겹치지 않아 기계가 넉넉하게 고른 후보라서 정상인 문장이 많이 섞여 있습니다. 의심 문장 중 확실히 다른 절 주제인 문장만 offTopic에 넣으세요. 소제목 아래 자연스럽게 이어지는 문장, 배경·부연·세부 설명, 소제목이 다루는 대상의 설정·옵션·사용 방법은 어긋남이 아닙니다. 애매하면 비우세요({"offTopic":[]}가 정상 답입니다). 어긋나는 문장이 [다른 절 소제목] 중 한 곳의 주제와 더 맞으면 그 절 번호를 moveTo에, 맞는 절이 없으면 null을 쓰고, 맞는 절이 없을 때는 같은 절의 어긋난 문장들이 공통으로 다루는 주제를 topic에 짧은 명사구(예: "상태 유지 API")로 쓰세요.
+JSON으로만 출력: {"offTopic":[{"section":3,"sentence":4,"moveTo":2,"topic":"..."}]}`;
+  const user = `${numbered.join('\n\n')}\n\n[다른 절 소제목]\n${homes.map(({ sec, s }) => `절 ${s + 1}: ${sec.heading}`).join('\n')}`;
+  rec.calls++;
+  const raw = await deps.llm.chat([{ role: 'system', content: system }, { role: 'user', content: user }], true, { timeoutMs: deps.timeoutMs, maxTokens: 800 });
+  const verdicts = parseSectionFitResponse(raw);
+  if (!verdicts) { rec.note = '판정 응답을 읽지 못해 원래 결과 유지'; return draft; }
+
+  const out: Draft = JSON.parse(JSON.stringify(draft));
+  const outFound = sectionFitSuspects(out).filter((f) => found.some((x) => x.s === f.s));
+  const noHome = new Map<number, DraftSentence[]>();
+  const topics = new Map<number, string[]>(); // 맞는 절이 없는 어긋난 문장에 판정이 붙인 공통 주제
+  const moveOps: { s: number; x: DraftSentence; to: number }[] = [];
+  for (const v of verdicts) {
+    const s = v.section - 1;
+    const f = outFound.find((x) => x.s === s);
+    if (!f) continue;
+    const lines = out.sections[s].paragraphs.flat().filter((x) => !x.code);
+    const x = lines[v.sentence - 1];
+    if (!x || !f.sentences.includes(x)) continue; // 의심 후보가 아닌 문장은 판정이 가리켜도 따르지 않는다
+    const keep = (note: string) => rec.kept.push({ section: label(s), sentence: plainText(x.text), note });
+    const to = v.moveTo === null ? -1 : v.moveTo - 1;
+    let dest = -1;
+    if (to >= 0 && to !== s && homes.some((h) => h.s === to)) {
+      const own = moveScore(x, moveTargetOf({ ...out.sections[s], paragraphs: out.sections[s].paragraphs.map((p) => p.filter((y) => y !== x)).filter((p) => p.length > 0) }, s), true);
+      const dst = moveScore(x, moveTargetOf(out.sections[to], to), true);
+      if (dst !== null && (own === null || dst > own)) dest = to;
+    }
+    if (dest < 0) {
+      (noHome.get(s) ?? noHome.set(s, []).get(s)!).push(x);
+      (topics.get(s) ?? topics.set(s, []).get(s)!).push(v.topic ?? '');
+      continue;
+    }
+    // 이동 뒤에도 지시 대상·문단 연결이 유지되는지: 지시어 시작 문장은 옮기지 않고, 뒤 문장이 지시어로 시작하면(옮기면 가리킬 앞 문장이 사라짐) 옮기지 않는다
+    const flat = out.sections[s].paragraphs.flat();
+    const next = flat[flat.indexOf(x) + 1]; // 문단 경계를 넘어 바로 뒤 문장(코드 줄이면 지시어 시작이 아니므로 통과)
+    const restCount = lines.filter((y) => y !== x && !moveOps.some((m) => m.x === y)).length;
+    if (startsDangling(x.text)) { keep('이어짐 문장(지시어·접속어 시작)이라 옮기지 않음'); continue; }
+    if (next && startsDangling(next.text) && !verdicts.some((w) => w.section === v.section && lines[w.sentence - 1] === next)) { keep('뒤 문장이 이 문장을 이어받아 옮기면 문맥이 끊겨 옮기지 않음'); continue; }
+    if (restCount < SECTION_FIT_MIN_REST) { keep('옮기면 절에 본 흐름이 남지 않아 옮기지 않음'); continue; }
+    moveOps.push({ s, x, to: dest });
+  }
+  for (const m of moveOps) {
+    const srcSec = out.sections[m.s];
+    for (const para of srcSec.paragraphs) { const i = para.indexOf(m.x); if (i >= 0) para.splice(i, 1); }
+    srcSec.paragraphs = srcSec.paragraphs.filter((p) => p.length > 0);
+    const dst = out.sections[m.to];
+    const last = dst.paragraphs[dst.paragraphs.length - 1];
+    if (!last || last.length >= 4 || last.some((y) => y.code)) dst.paragraphs.push([m.x]);
+    else last.push(m.x);
+    rec.moves.push({ sentence: plainText(m.x.text), from: label(m.s), to: label(m.to) });
+  }
+  for (const [s, xs] of noHome) {
+    if (xs.length < SECTION_FIT_MIN_SUSPECTS) { for (const x of xs) rec.kept.push({ section: label(s), sentence: plainText(x.text), note: '맞는 절이 없고 1문장뿐이라 소제목은 그대로 둠' }); continue; }
+    // 소제목 보정은 판정이 어긋난 문장들의 공통 주제를 명시했을 때만(오탐으로 정상 소제목이 바뀌지 않게). 가장 많이 나온 주제를 쓴다
+    const ts = (topics.get(s) ?? []).filter(Boolean);
+    const topic = [...new Set(ts)].sort((a, b) => ts.filter((t) => t === b).length - ts.filter((t) => t === a).length)[0];
+    if (ts.length < xs.length || !topic) { for (const x of xs) rec.kept.push({ section: label(s), sentence: plainText(x.text), note: '판정이 공통 주제(topic)를 밝히지 않아 소제목은 그대로 둠' }); continue; }
+    const before = out.sections[s].heading!;
+    const v: Violation = { unit: { kind: 'heading', s }, text: before, reasons: [`소제목이 다음 문장들의 내용을 담지 못함(다른 절에도 맞지 않음): ${xs.map((x) => `"${plainText(x.text).slice(0, 60)}"`).join(' / ')}`, `이 문장들의 공통 주제: ${topic}`, `원래 소제목의 핵심 낱말을 유지한 채 "${topic}"를 덧붙여 이 절 본문 전체를 아우르도록 고치세요. 이미 아우르면 그대로 두세요(같은 소제목을 그대로 쓰면 됩니다)`] };
+    if (deps.callsLeft && deps.callsLeft() < 1) { rec.kept.push(...xs.map((x) => ({ section: label(s), sentence: plainText(x.text), note: 'LLM 호출 예산 부족으로 소제목 보정 생략' }))); continue; }
+    let cand: string | null = null;
+    try {
+      rec.calls++;
+      cand = await regenerateHeading(v, out, persona, deps, style, 14);
+    } catch (err) {
+      if (err instanceof OptionalSkipped) {
+        // 단계가 시간 부족으로 끊기면 skipOnTruncation이 원본 초안을 돌려준다: 기록도 적용 안 한 것으로 맞춘다
+        rec.moves = [];
+        rec.headings = [];
+        rec.note = '시간 부족으로 단계를 건너뛰어 이동·소제목 보정을 적용하지 않음(원래 결과 유지)';
+        throw err;
+      }
+      if (!isTruncationError(err)) throw err; // 잘림이면 이동까지 끝낸 결과는 유지하고 소제목만 그대로 둔다
+    }
+    const taken = new Set(takenHeadings(out, s).map((h) => h.replace(/\s+/g, '')));
+    if (cand && !taken.has(cand.replace(/\s+/g, '')) && headingKeepsCoreAndTopic(before, cand, topic)) {
+      out.sections[s].heading = cand;
+      rec.headings.push({ before, after: cand, sentences: xs.map((x) => plainText(x.text)) });
+    } else for (const x of xs) rec.kept.push({ section: label(s), sentence: plainText(x.text), note: '소제목 보정 후보가 없거나 원 소제목 핵심 낱말·주제를 갖추지 못해 그대로 둠' });
+  }
+  return rec.moves.length > 0 || rec.headings.length > 0 ? out : draft;
 }
 
 /**
@@ -5293,6 +5555,9 @@ export async function verifyDraft(
         }
       }
     }
+
+    // 절 내용-소제목 적합성(ai-social-section-fit): 소제목·절 흐름과 어긋난 문장은 맞는 절로 옮기고, 맞는 절이 없으면 소제목을 내용에 맞게 보정. 후보 없으면 호출 0, 선택 단계
+    draft = await skipOnTruncation('절 소제목 적합성', review, deps, draft, () => fitSections(draft, persona, deps, style, review));
 
     // 글 전체 편집자 검토: 소제목 에코·절 경계 넘는 반복·메타 문장·원문 조건 변경·위치 어긋남·문법. 지적마다 따로 검증(실패한 지적만 버림). 삭제로 지시어가 남으면 문맥 이음
     {

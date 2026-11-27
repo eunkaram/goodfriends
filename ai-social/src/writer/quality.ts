@@ -348,6 +348,7 @@ export const SYNONYM_TABLE: [RegExp, string][] = [
   [/이용량/g, '사용량'],
   [/명령어/g, '명령'],
   [/메타\s?데이터/g, '메타데이터'],
+  [/\blogs?\b/gi, '로그'], // docker logs ↔ "로그와 상태 점검"(절 적합성 검사의 소제목 낱말 겹침)
 ];
 /** 동의어 표로 낱말을 대표형으로 바꾼다(재진술 후보 점수·내용어 손실 비교용, 본문은 바꾸지 않는다). */
 export function normalizeSynonyms(text: string): string {
