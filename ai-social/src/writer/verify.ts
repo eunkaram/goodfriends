@@ -9,7 +9,7 @@ import type { AgentPersona } from '../types.js';
 import { TITLE_GUIDE, getBlogStyle, loadBlogStyles, renderStyleBlock, pickFrame, DEFAULT_BLOG_STYLE, type BlogStyle, type Register } from '../personas/blog-styles.js';
 import {
   REWRITE_DUPLICATE_THRESHOLD, classifyEnding, isFragmentSentence, addedConnectives, claimsDiffer, numberTokens, findAbsenceClaim, isSoftReason, brokenCommandReasons, buildFactBundles, distinctDomains, findAiTells, cjkMixReasons, hasExperienceClaim, findStyleViolations, headingViolations, isNearDuplicate, polishDraft, restatementScore, anchoredRestatement, crossAnchoredRestatement, settingAnchorShared, rareTokens, sentenceSimilarity,
-  startsDangling, titleViolations, unitKey, isHeadingEcho, isPredicateOnlyHeadingEcho, isLooseHeadingEcho, normalizeSynonyms, isEchoFiller, fixTerms, stepPrefixStripped, fixOpinionMarkerGlue, TITLE_RULES_TEXT, isSentenceLikeHeading, isViewpointHeading, defaultHeadingFor, isDefaultHeading, type PolishReport,
+  normalizeForeignUnits, normalizeForeignUnitsOutsideCode, startsDangling, titleViolations, unitKey, isHeadingEcho, isPredicateOnlyHeadingEcho, isLooseHeadingEcho, normalizeSynonyms, isEchoFiller, fixTerms, stepPrefixStripped, fixOpinionMarkerGlue, TITLE_RULES_TEXT, isSentenceLikeHeading, isViewpointHeading, defaultHeadingFor, isDefaultHeading, type PolishReport,
 } from './quality.js';
 import { findDefaultConflictsDetailed, isTenseNote, TENSE_REASON_PREFIX, tenseDistortReason } from './tense.js';
 import { conformRegister, finalRegisterSweep, fixRegister, type RegisterFixReport } from './register-fix.js';
@@ -65,8 +65,7 @@ const KNOWN_LOWER_NAMES = new Set([
 
 /** NFKC(전각→반각) + 숫자 천단위 쉼표 제거 + 공백 정리 + 소문자 */
 export function normalizeForMatch(s: string): string {
-  return s
-    .normalize('NFKC')
+  return normalizeForeignUnits(s.normalize('NFKC'))
     .replace(/(\d),(?=\d{3}(?!\d))/g, '$1')
     .replace(/\s+/g, ' ')
     .toLowerCase();
@@ -74,7 +73,7 @@ export function normalizeForMatch(s: string): string {
 
 /** 문장에서 사실성 토큰(날짜·버전·이름·숫자·퍼센트) 추출. */
 export function extractTokens(sentence: string): FactToken[] {
-  let text = sentence.normalize('NFKC').replace(/(\d),(?=\d{3}(?!\d))/g, '$1');
+  let text = normalizeForeignUnits(sentence.normalize('NFKC')).replace(/(\d),(?=\d{3}(?!\d))/g, '$1');
   const out: FactToken[] = [];
   const take = (re: RegExp, fn: (m: RegExpMatchArray) => void) => {
     text = text.replace(re, (...args) => {
@@ -4848,7 +4847,8 @@ export function applyDeterministicFixes(draft: Draft, review: ReviewReport, styl
   const rec = (review.deterministicFixes ??= { terms: 0, stepPrefixes: [] });
   const swap = new Map<string, string>();
   const fix = (t: string): string => {
-    const n = fixTerms(t);
+    // 키릴 단위(12Гб→12GB)도 결정적으로 표준 표기로(백틱 코드·URL 밖). 수치 대조가 근거 원문과 같은 값으로 본다
+    const n = fixTerms(normalizeForeignUnitsOutsideCode(t));
     if (n !== t) { rec.terms++; swap.set(t, n); }
     return n;
   };

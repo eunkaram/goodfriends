@@ -3,7 +3,7 @@ import type { ChatMessage, ChatOptions } from '../llm/llm-client.js';
 import type { ArticleContent, Candidate, FactCard, ResearchBundle, ResearchSource } from './types.js';
 import type { FetchArticleHint } from './fetch-article.js';
 import type { TopicSelection } from './topic.js';
-import { quotesEquivalent } from './quality.js';
+import { normalizeForeignUnits, quotesEquivalent } from './quality.js';
 
 /** LlmClient 호환(테스트에서 모킹). */
 export interface FactLlm {
@@ -259,7 +259,9 @@ export function validateCards(
   const haystack = normalizeWs(articleText);
   const seen = new Set<string>();
   const out: FactCard[] = [];
-  for (const c of cards) {
+  for (const raw of cards) {
+    // claim(한국어 정리문)에 원문 키릴 단위가 그대로 들어오면 표준 단위로(12Гб→12GB). quote는 원문 그대로 둔다
+    const c = { ...raw, claim: normalizeForeignUnits(raw.claim) };
     const quote = normalizeWs(c.quote);
     if (quote.length < MIN_QUOTE_CHARS || seen.has(quote) || !haystack.includes(quote)) continue;
     // 같은 원문 문장을 근거로 한 중복 카드(quote가 거의 같거나 한쪽이 다른 쪽에 통째로 들어 있음)는 하나로 합친다.

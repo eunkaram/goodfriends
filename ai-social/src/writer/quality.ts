@@ -1030,7 +1030,9 @@ export function findAbsenceClaim(text: string): string | null {
 export const ENGLISH_MIX_PREFIX = '영어 섞임:';
 export const TRANSLATIONESE_PREFIX = '번역투:';
 export const CJK_MIX_PREFIX = '한자·가나 섞임:';
-export const SOFT_REASON_PREFIXES = [ENGLISH_MIX_PREFIX, TRANSLATIONESE_PREFIX, CJK_MIX_PREFIX] as const;
+/** 한글·라틴 외 문자(키릴·그리스·아랍·히브리·태국·데바나가리·아르메니아·조지아) 낱말이 본문에 섞임(soft: 고쳐 쓰기만). */
+export const FOREIGN_MIX_PREFIX = '외국 문자 섞임:';
+export const SOFT_REASON_PREFIXES = [ENGLISH_MIX_PREFIX, TRANSLATIONESE_PREFIX, CJK_MIX_PREFIX, FOREIGN_MIX_PREFIX] as const;
 export const isSoftReason = (r: string): boolean => SOFT_REASON_PREFIXES.some((p) => r.startsWith(p));
 
 /** 한 단어만으로도 일반명사라 번역해야 하는 영어(고유명사·제품명은 대문자/목록 밖이라 제외). */
@@ -1038,7 +1040,7 @@ const EN_COMMON_SINGLE = new Set(['agent', 'agents', 'session', 'sessions', 'mes
 /** 소문자 그대로 쓰는 것이 자연스러운 약어·도구·용어(두 단어 이상 구에서 걸러 낸다). */
 const EN_ALLOW = new Set(['npm', 'npx', 'git', 'curl', 'bash', 'zsh', 'sudo', 'docker', 'node', 'pnpm', 'yarn', 'pip', 'uv', 'cargo', 'brew', 'http', 'https', 'json', 'yaml', 'toml', 'cli', 'api', 'sdk', 'mcp', 'llm', 'gpu', 'cpu', 'ssh', 'tls', 'url', 'oss', 'p2p', 'e2e', 'e2ee', 'readme', 'github', 'localhost']);
 
-const QUOTED_RE = /["“”‘’「」『』][^"“”‘’「」『』\n]{1,200}["“”‘’「」『』]|'[^'\n]{1,200}'/g;
+const QUOTED_RE = /["“”‘’「」『』«»][^"“”‘’「」『』«»\n]{1,200}["“”‘’「」『』«»]|'[^'\n]{1,200}'/g;
 
 /**
  * 한국어 문장 속 번역 안 된 영어 일반명사구를 찾는다.
@@ -1093,7 +1095,79 @@ export function cjkMixReasons(text: string, sourceText = ''): string[] {
   if ((text.match(/[가-힣]/g) ?? []).length < 3) return [];
   const cleaned = text.replace(/`[^`]*`/g, ' ').replace(/https?:\/\/\S+/g, ' ').replace(/\[(?:F|S)\d+\]/g, ' ');
   const runs = [...new Set(cleaned.match(CJK_RUN_RE) ?? [])].filter((r) => !sourceText.includes(r));
-  return runs.map((r) => `${CJK_MIX_PREFIX} "${r}"은(는) 한국어 글에 섞인 한자·일본어 문자 — 자연스러운 한국어로 바꾸세요(코드·URL·원문 고유명사 표기는 그대로 둠)`);
+  return [
+    ...runs.map((r) => `${CJK_MIX_PREFIX} "${r}"은(는) 한국어 글에 섞인 한자·일본어 문자 — 자연스러운 한국어로 바꾸세요(코드·URL·원문 고유명사 표기는 그대로 둠)`),
+    ...foreignScriptReasons(text),
+  ];
+}
+
+/**
+ * 러시아어 등 원문의 단위 표기(수치 바로 뒤 Гб·Мб·Тб·кб·ГГц·МГц, "N тыс.")를 표준 표기(GB·MB·TB·KB·GHz·MHz, N천)로 바꾼다.
+ * 수치 뒤에 붙은 경우만 바꾼다(수치 없는 낱말은 그대로 두어 외국 문자 검출이 맡는다). 결정적, LLM 없음.
+ * 수치 대조(기계 대조)에서 근거 원문과 문장을 같은 표기로 보게 하는 정규화이기도 하다(원문 인용 quote 자체는 바꾸지 않는다).
+ */
+export function normalizeForeignUnits(text: string): string {
+  return text
+    // 뒤에 키릴·라틴 글자·숫자가 이어지면 다른 낱말(Гбит 등)이라 제외. 한글 조사(의·와)는 이어져도 된다
+    // 수치와 단위 사이는 줄바꿈 아닌 공백 여러 칸까지 허용
+    .replace(/(?<=\d[^\S\r\n]*)(?:гб|гбайт)(?![\p{Script=Cyrillic}A-Za-z\d])/giu, 'GB')
+    .replace(/(?<=\d[^\S\r\n]*)(?:мб|мбайт)(?![\p{Script=Cyrillic}A-Za-z\d])/giu, 'MB')
+    .replace(/(?<=\d[^\S\r\n]*)(?:тб|тбайт)(?![\p{Script=Cyrillic}A-Za-z\d])/giu, 'TB')
+    .replace(/(?<=\d[^\S\r\n]*)(?:кб|кбайт)(?![\p{Script=Cyrillic}A-Za-z\d])/giu, 'KB')
+    .replace(/(?<=\d[^\S\r\n]*)ггц(?![\p{Script=Cyrillic}A-Za-z\d])/giu, 'GHz')
+    .replace(/(?<=\d[^\S\r\n]*)мгц(?![\p{Script=Cyrillic}A-Za-z\d])/giu, 'MHz')
+    // тыс.·тысяч·тысяча·тысячи만(тысячелетий 같은 다른 낱말은 제외)
+    .replace(/(?<=\d)[^\S\r\n]*(?:тысячи|тысяча|тысяч|тыс\.?)(?![\p{Script=Cyrillic}A-Za-z])/giu, '천');
+}
+
+/** 백틱 코드·URL 조각 분리(캡처 그룹이라 홀수 인덱스가 코드·URL). */
+const CODE_URL_SPLIT_RE = /(`[^`]*`|https?:\/\/\S+)/;
+
+/**
+ * normalizeForeignUnits를 본문 문장에 적용한다. 백틱 코드·URL은 건드리지 않는다.
+ * 따옴표 인용 안의 "숫자+단위"는 바꾼다(단위는 표준 표기가 맞고, 인용 낱말 보존은 단위 외 낱말에만 적용).
+ */
+export function normalizeForeignUnitsOutsideCode(text: string): string {
+  return text
+    .split(CODE_URL_SPLIT_RE)
+    .map((part, i) => (i % 2 === 1 ? part : normalizeForeignUnits(part)))
+    .join('');
+}
+
+// 키릴·그리스·히브리·아랍·태국·데바나가리 + 아르메니아(0530-058F)·조지아(10A0-10FF)
+// 키릴 확장(2DE0-2DFF·A640-A69F·1C80-1C8F)도 포함
+const FOREIGN_RUN_RE = /[ⷠ-ⷿꙀ-ꚟᲀ-᲏԰-֏Ⴀ-ჿͰ-Ͽἀ-῿Ѐ-ԯ֐-ۿ฀-๿ऀ-ॿ]{2,}/g;
+// 외국 문자 낱말 검출 보조 상수(모듈 상수: 호출마다 만들지 않음)
+const ARABIC_DIGITS_RE = /[٠-٩۰-۹]+/g;
+/** 문장 첫 토큰 앞(공백·문장부호·불릿뿐이거나 문장 끝 부호 뒤) */
+const SENTENCE_START_RE = /^[\s\p{P}\p{S}]*$|[.!?。]\s*$/u;
+/** 키릴 고유명사 꼴: 첫 글자만 대문자, 나머지 소문자 */
+const PROPER_CYRILLIC_RE = /^(?=\p{Script=Cyrillic})\p{Lu}\p{Ll}+$/u;
+/**
+ * 한국어 문장에 섞인 외국 문자 낱말(러시아어 "видеопамяти", 그리스어 등)을 찾는다. 원문에 있어도 본문엔 번역해 쓴다(원문이 러시아어면 원문에 항상 있다).
+ * 제외: 백틱 코드·URL·[F#]/[S#] 마커·따옴표 안 인용·수치 뒤 표준화 가능한 단위(normalizeForeignUnits가 먼저 바꿈)·한 글자·그리스 1~2자 수식 기호·아랍권 숫자·
+ * 문장 중간의 첫 글자만 대문자인 키릴 낱말(고유명사). 한글 3자 미만 문장은 보지 않는다.
+ */
+export function foreignScriptReasons(text: string): string[] {
+  if ((text.match(/[가-힣]/g) ?? []).length < 3) return [];
+  const cleaned = normalizeForeignUnits(text)
+    .replace(/`[^`]*`/g, ' ')
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/\[(?:F|S)\d+\]/g, ' ')
+    .replace(QUOTED_RE, ' ')
+    .replace(ARABIC_DIGITS_RE, ' '); // 아랍권 숫자는 낱말이 아니라 숫자
+  // 고유명사로 보고 제외: 문장 중간의 "첫 글자만 대문자 + 나머지 소문자" 키릴 낱말(Яндекс)만. 문장 첫 토큰·전체 대문자 약어(ОЗУ)·그리스 대문자는 검출
+  // 그리스 1~2자는 수식 기호(α, β, αβ)라 제외
+  const runs = new Set<string>();
+  for (const m of cleaned.matchAll(FOREIGN_RUN_RE)) {
+    const r = m[0];
+    const before = cleaned.slice(0, m.index ?? 0);
+    const sentenceStart = SENTENCE_START_RE.test(before);
+    if (!sentenceStart && PROPER_CYRILLIC_RE.test(r)) continue;
+    if (r.length <= 2 && /^\p{Script=Greek}+$/u.test(r)) continue;
+    runs.add(r);
+  }
+  return [...runs].map((r) => `${FOREIGN_MIX_PREFIX} "${r}"은(는) 한국어 글에 섞인 외국 문자 낱말 — 자연스러운 한국어로 번역하거나 빼세요(수치 단위는 GB·MB 같은 표준 표기, 코드·URL·따옴표 인용은 그대로 둠)`);
 }
 
 /**

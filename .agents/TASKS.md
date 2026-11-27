@@ -47,6 +47,10 @@
 | ai-social-truncation-retry | reasoning 응답이 토큰 상한·빈 답으로 끊기면 상한을 늘려 재시도, 회복 가능한 단계는 단계만 다시(글 전체 폐기 방지) (LM Studio 실패 후속 2026-11-26) | 완료(3회차) | qa | .agents/qa/ai-social-truncation-retry-3.md |
 | ai-social-stage-budget | 단계별 시간·호출 기록, 남은 시간이 적으면 선택 단계(다듬기)를 건너뛰고 필수 검증 시간 확보(deadline 폐기 방지) (LM Studio 실패 후속 2026-11-26) | 완료(3회차) | qa | .agents/qa/ai-social-stage-budget-3.md |
 | ai-social-closing-register | 마무리 지침의 미완결 예시 문구 교체, 연결어미·명사로 끝나는 조각 문장도 말투 위반으로 고치기 (M9yEBLWTdTw 후속 2026-11-26) | 완료(5회차, Bryan 승인) | qa | .agents/qa/ai-social-closing-register-5.md |
+| ai-social-foreign-unit | 원문 외국 문자 단위·낱말(12Гб 등) 정규화·검출 (2cVsTG13o7s 후속 2026-11-27) | 완료(3회차) | qa | .agents/qa/ai-social-foreign-unit-3.md |
+| ai-social-para-split | 문단 첫 문장이 앞 문단에 기대는 주어 없는 이어짐(요청마다…/이전 응답 ID를…) 원인 수정·병합 (2cVsTG13o7s 후속 2026-11-27) | 진행 | qa | |
+| ai-social-intro-restate | 절 간 같은 서술 반복(GUI 의존 없이 서버 네이티브로 패키징)·도입 번역투(이미지를 넘어) 정리 (2cVsTG13o7s 후속 2026-11-27) | 제안 | qa | |
+| ai-social-section-fit | 소제목과 맞지 않는 절 내용(/v1/chat·권한 키가 CLI 절에) 재배치 또는 소제목 보정 (2cVsTG13o7s 후속 2026-11-27) | 제안 | qa | |
 
 ## 작업 상세
 
@@ -219,3 +223,23 @@
 - 배경: M9yEBLWTdTw(draft-1795755200553-e1mma8, gf-local, LM Studio 0.4, 합니다체 페르소나). 본문 마지막 단독 문단이 "최종 판단은 직접 확인해서." — 미완결·음슴체 같은 조각 문장. Bryan: "음슴체는 쓰지 말라고 했는데?? 수정해." 원인: `ai-social/src/personas/blog-styles.ts` CLOSING_GUIDE.generalization이 `"최종 판단은 직접 확인해서"라는 단서`를 따옴표로 주어 모델이 그대로 베낌. 말투 검사(register-fix.ts findRegisterMismatches/conformRegister)는 "~해서."(연결어미)로 끝난 문장을 어느 분류에도 넣지 않아 통과.
 - 요구: (1) CLOSING_GUIDE·blog-styles.json의 예시 문구를 페르소나 말투와 무관한 지시문(따옴표 인용 없이, 또는 말투별 완결 문장)으로 바꿔 미완결 조각을 베끼지 않게. 다른 마무리 지침·프롬프트에도 같은 미완결 인용("~해서", "~하고" 등으로 끝나는 따옴표 예시)이 있으면 함께 정리. (2) 기계 검사: 문장(특히 마지막 문단·단독 문단)이 연결어미(~해서/~하고/~하며/~지만/~는데/~면 등)나 명사·명사형으로 마침표 앞에서 끝나는 조각이면 말투 위반(register 대상)으로 잡아 — 결정적으로 고칠 수 있으면(예: "~해서." → 앞 맥락상 "~해서 내리시기 바랍니다"처럼 억지 생성 금지; 결정적 변환이 없으면) 기존 수정 경로(LLM 고쳐 쓰기·재검증)로, 그것도 실패하면 그 문장 삭제(내용 없는 단서 문장이므로). 코드 줄·제목·소제목·이미지 줄·참고 목록은 제외. 음슴체(~함/~임/~됨/~듯) 기존 교정이 발행 직전 최종 단계에서도 다시 돌아 0개임을 보장(이미 그렇다면 테스트로 고정). (3) 실측 문장 회귀 테스트("최종 판단은 직접 확인해서."가 남지 않음, 정상 합니다체 문장·"~해서 ~합니다" 완결 문장 오탐 없음, 코드 줄 제외).
 - 완료: 회귀 테스트 통과, 지침에서 미완결 인용 제거, 조각 문장이 발행 본문에 남지 않음. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-foreign-unit
+- 배경: 2cVsTG13o7s(draft-1795759887193-qkt9uz, gf-local, LM Studio 0.4). 초안은 `curl -s http://127.0.0.1:3013/api/drafts/draft-1795759887193-qkt9uz`로 읽지 말고, 오케스트레이터가 저장한 사본 `/private/tmp/claude-503/-Users-server-src-goodfriends/4a16ebf1-c468-4dde-ae1a-5c797535edd4/scratchpad/draft-lms6.json`을 읽는다(review 필드 포함). 본문 "GPT-OSS 20B 모델은 자체적으로 12Гб 이상의 비디오 메모리를 차지하여…" — habr(러시아어) 원문의 키릴 단위 'Гб'가 그대로 들어감.
+- 요구: (1) 원인 확인(카드 추출·작성·기계 대조 중 어디서 통과했는지; 수치 대조가 '12Гб'를 어떻게 다뤘는지). (2) 본문 문장 안의 키릴·그리스 등 한글·라틴 외 문자 토큰을 검출. 단위(Гб/ГБ/Мб/МБ/Тб/кб/тыс. 등)는 결정적으로 표준 단위(GB/MB/TB/KB)로 치환(수치 대조가 같은 값으로 보게), 그 밖의 외국 문자 낱말은 리뷰 위반으로 고쳐 쓰기 경로(번역·삭제). 참고 목록·URL·코드 줄·고유명사 인용은 제외. 카드 단계에서도 같은 정규화를 적용해 수치 대조가 어긋나지 않게. (3) 실측 문장 회귀 테스트.
+- 완료: '12Гб'→'12GB'로 발행, 외국 문자 낱말 검출, 참고 목록의 러시아어 제목은 유지, 수치 대조 정상. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-para-split
+- 배경: 2cVsTG13o7s(draft-1795759887193-qkt9uz, gf-local, LM Studio 0.4). 초안은 `curl -s http://127.0.0.1:3013/api/drafts/draft-1795759887193-qkt9uz`로 읽지 말고, 오케스트레이터가 저장한 사본 `/private/tmp/claude-503/-Users-server-src-goodfriends/4a16ebf1-c468-4dde-ae1a-5c797535edd4/scratchpad/draft-lms6.json`을 읽는다(review 필드 포함). 문단이 주어 없는 이어짐 문장으로 시작: "요청마다 다른 크기를 허용하며, 요청 간 자원을 고정된 분할 없이 동적으로 분배합니다."(앞 문단 끝 Unified KV Cache 문장의 연속), "이전 응답 ID를 전달하여 대화를 이어갈 수 있으며…"(앞 문단 끝 /v1/chat 문장의 연속). 앞 문장과 한 덩어리인데 문단이 끊김.
+- 요구: (1) 원인 확인(compose의 문단 나누기, 병합·이동·dedup 뒤 문단 재구성, 편집자 패스 중 어디서 끊기는지). (2) 고친다: 문단 첫 문장이 주어·주제(~은/는/이/가, 지시어, 고유명사로 시작)가 없고 앞 문단 마지막 문장의 대상을 잇는 경우(동사·부사구로 시작, 연결어미 '~하며' 등) 앞 문단에 붙인다(결정적, LLM 없이). 원인 단계 자체도 수정. 코드 줄·이미지 줄 경계는 넘지 않는다. (3) 실측 회귀 테스트, 정상 문단 시작(주어 있음) 오탐 없음.
+- 완료: 실측 두 쌍이 같은 문단으로, 정상 문단 영향 없음. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-intro-restate
+- 배경: 2cVsTG13o7s(draft-1795759887193-qkt9uz, gf-local, LM Studio 0.4). 초안은 `curl -s http://127.0.0.1:3013/api/drafts/draft-1795759887193-qkt9uz`로 읽지 말고, 오케스트레이터가 저장한 사본 `/private/tmp/claude-503/-Users-server-src-goodfriends/4a16ebf1-c468-4dde-ae1a-5c797535edd4/scratchpad/draft-lms6.json`을 읽는다(review 필드 포함). (a) "llmster 데몬과 병렬 처리의 핵심" 절 첫 문장 "llmster는 GUI 의존성 없이 서버에서 실행되도록 패키징된 …"과 CLI 절 "llmster는 GUI 의존 없이 서버 네이티브로 패키징되어, 터미널 기반 워크플로우를 선호하는 경우 로컬 머신에서도 GUI 없이 실행할 수 있습니다." — 같은 요지 반복(뒤 문장의 고유 정보는 '로컬 머신에서도 터미널 워크플로우로'). (b) 도입 첫 문장 "LM Studio가 데스크톱 앱의 이미지를 넘어 서버 네이티브 배포를 …" — 영어 원문 표현(beyond … image 류)을 직역한 번역투로 뜻이 흐림.
+- 요구: (1) (a) 왜 절 간 재진술 후보·판정에서 빠졌는지 확인하고 고친다(뒤 문장은 고유 정보만 남기는 병합/축약, 기존 mergeLosses 검증). (b) 번역투·뜻 흐린 직역 표현을 리뷰어/편집자 규칙으로 잡아 고쳐 쓰기(사실 보존·재검증). 기계 신호가 있으면(예: '~의 이미지를 넘어', '~를 넘어서는' 같은 비유 직역 목록) 보조로. 오탐 주의. (3) 실측 회귀 테스트.
+- 완료: (a) 같은 요지 1회만, 고유 정보 보존 (b) 실측 도입 문장이 위반으로 걸려 고쳐짐, 정상 문장 오탐 없음. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-section-fit
+- 배경: 2cVsTG13o7s(draft-1795759887193-qkt9uz, gf-local, LM Studio 0.4). 초안은 `curl -s http://127.0.0.1:3013/api/drafts/draft-1795759887193-qkt9uz`로 읽지 말고, 오케스트레이터가 저장한 사본 `/private/tmp/claude-503/-Users-server-src-goodfriends/4a16ebf1-c468-4dde-ae1a-5c797535edd4/scratchpad/draft-lms6.json`을 읽는다(review 필드 포함). 소제목 "서버 배포 및 CLI 사용 흐름" 절에 "/v1/chat 엔드포인트는 stateful 방식으로 작동합니다", 이전 응답 ID, 권한 키(Permission keys)·Settings > Server 탭 문장이 섞임 — 소제목과 무관한 REST API·권한 내용.
+- 요구: (1) 원인 확인(개요의 카드 배정, 작성, 이동 단계). (2) 절 내용-소제목 적합성 검사: 문장이 소제목·절 주제와 맞지 않고 다른 절과 더 맞으면 그 절로 이동(기존 planFactMoves 등 재사용), 맞는 절이 없고 문장이 2개 이상 모이면 소제목을 내용에 맞게 보정(기존 소제목 재생성 경로, 예: "서버 배포·CLI와 상태 유지 API")하거나 새 절 분리는 하지 않는다. 결정적 신호(소제목 키워드·카드 배정) 우선, 필요 시 LLM 판정 1회(예산·선택 단계 규칙 준수). (3) 실측 회귀 테스트, 정상 절 오탐 없음.
+- 완료: 실측 /v1/chat·권한 키 문장이 맞는 절로 가거나 소제목이 내용을 포함, 정상 절 영향 없음, 이동 뒤 지시 대상·문단 연결 유지. `npm test`·`npm run typecheck` 통과.
