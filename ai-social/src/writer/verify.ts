@@ -19,6 +19,7 @@ import { commandFragmentOf, earlierTextOf, findLostReferents, findPremiseLost, r
 import type { TitleFrameRecord } from './title-frame.js';
 import { isRunControl, OptionalSkipped, timeSkipReason, type StageRecord, type StageRunner } from './budget.js';
 import type { ResearchBundle, ResearchSource } from './types.js';
+import { anchorBuildVersion, evidenceSourcesOf } from './build-version.js';
 import {
   findMarkdownResidue,
   DATA_ONLY_NOTICE,
@@ -2398,7 +2399,7 @@ export interface ReviewReport {
   /** 말투(끝맺음) 고쳐 쓰기 기록: 바꾼 문장(기계/LLM)·못 바꿔 유지한 문장·LLM 호출 수 */
   registerFix?: RegisterFixReport;
   /** 결정적 교정 기록: 용어 오기 교정 건수, "N단계:" 접두를 뗀 소제목 */
-  deterministicFixes?: { terms: number; stepPrefixes: string[]; /** 의견 표지 뒤 붙음("문서상으로는./include")을 띄운 문장 수 */ markerGlue?: number };
+  deterministicFixes?: { terms: number; stepPrefixes: string[]; /** 의견 표지 뒤 붙음("문서상으로는./include")을 띄운 문장 수 */ markerGlue?: number; /** 버전 없는 "빌드 N"에 근거 출처의 제품 버전을 붙인 기록(ai-social-version-anchor) */ buildVersions?: { before: string; after: string; version: string }[] };
   /** 제목만 남은 위반을 제목 재생성으로 회복하려 한 기록 */
   titleRecover?: { before: string; reasons: string[]; after?: string; note?: string };
   /** 제목 틀 반복(soft) 검사·재생성 기록(run.ts) */
@@ -5200,7 +5201,7 @@ export function headingGapsOf(input: Draft, output: Draft): string[] {
 }
 
 /** 용어 오기 교정 + 절차 절이 아닌 섹션의 "N단계:" 소제목 접두 제거(제자리 수정, 기록은 review.deterministicFixes). 명령 줄(code)은 건드리지 않는다. */
-export function applyDeterministicFixes(draft: Draft, review: ReviewReport, style?: BlogStyle): void {
+export function applyDeterministicFixes(draft: Draft, review: ReviewReport, style?: BlogStyle, evidence?: { cards: Map<string, CardRef>; sources: ResearchSource[] }): void {
   const rec = (review.deterministicFixes ??= { terms: 0, stepPrefixes: [] });
   const swap = new Map<string, string>();
   const fix = (t: string): string => {
@@ -5230,12 +5231,23 @@ export function applyDeterministicFixes(draft: Draft, review: ReviewReport, styl
       if (x.code) continue;
       const orig = x.text;
       x.text = unglue(fix(orig));
+      if (evidence) {
+        // 제품 버전 없는 "빌드 N" → 근거 출처 버전 보강(특정될 때만)
+        const ids = x.cardIds.length > 0 || (x.srcIds ?? []).length > 0 ? x.cardIds : sec.factIds;
+        const srcs = evidenceSourcesOf({ cards: ids.map((id) => evidence.cards.get(id)?.card).filter((c): c is NonNullable<typeof c> => !!c).map((c) => ({ url: c.url, quote: c.quote })), srcNos: (x.srcIds ?? []).map((id) => parseSourceNo(id) ?? 0) }, evidence.sources);
+        const a = anchorBuildVersion(x.text, srcs);
+        if (a.changes.length > 0) {
+          (rec.buildVersions ??= []).push(...a.changes.map((c) => ({ before: c.build, after: `${c.version} ${c.build}`, version: c.version })));
+          review.fixes.push({ before: x.text, after: a.text, reasons: [`버전 없는 빌드 번호에 근거 출처 버전 보강: ${a.changes.map((c) => `${c.version} ${c.build}`).join(', ')}`] });
+          x.text = a.text;
+        }
+      }
       if (x.text !== orig) swap.set(orig, x.text);
     }
   }
   if (swap.size > 0) review.sentences = review.sentences.map((r) => (swap.has(r.sentence) ? { ...r, sentence: swap.get(r.sentence)! } : r));
   if (glue > 0) rec.markerGlue = glue;
-  if (rec.terms === 0 && rec.stepPrefixes.length === 0 && glue === 0) delete review.deterministicFixes;
+  if (rec.terms === 0 && rec.stepPrefixes.length === 0 && glue === 0 && !rec.buildVersions) delete review.deterministicFixes;
 }
 
 export async function verifyDraft(
@@ -5310,7 +5322,7 @@ export async function verifyDraft(
         review.sentences = review.sentences.map((r) => (swap.has(r.sentence) ? { ...r, sentence: swap.get(r.sentence)! } : r));
       }
     }
-    applyDeterministicFixes(d, review, style);
+    applyDeterministicFixes(d, review, style, { cards, sources: bundle.sources });
   };
   /** 말투 검사 기준: 문체 프로필이 없는 페르소나도 기본 말투로 조각·음슴체 검사를 돌린다 */
   const registerOf: Register = style?.register ?? DEFAULT_BLOG_STYLE.register;
@@ -5425,7 +5437,7 @@ export async function verifyDraft(
 
   if (draft.sections.every((s) => s.paragraphs.length === 0)) return discard(['본문이 비었다']);
   // 결정적 교정(LLM 호출 없음): 용어 오기 표(시맨틱 버전링→버저닝)와 절차 절이 아닌 섹션의 "N단계:" 소제목 접두 제거
-  applyDeterministicFixes(draft, review, style);
+  applyDeterministicFixes(draft, review, style, { cards, sources: bundle.sources });
   // 검수 전에 먼저 다듬는다: 공백·마침표 보정, 같은 내용을 되풀이한 근접 중복 문장 제거·같은 카드의 의미 중복 병합
   // (중복 문장이 검수 위반·LLM 호출을 늘리지 않게)
   {

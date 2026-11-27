@@ -144,3 +144,6 @@
 - 2026-11-27 ai-social-cross-near-repeat: 1회차 PASS(낮음 4: 주석 위치·술어 다른 같은 수치 오탐·대기열되므 조각·통합 테스트 없음) → 2회차 수정. 2회차 PASS(낮음 6) → 3회차 수정. coder sed -i 1회·cat>>heredoc 1회 — QA 파일 무결성 확인, 기록.
 - 2026-11-27 ai-social-cross-near-repeat: 3회차 PASS(한도). 남은 낮음 3(목록 밖 큐잉 활용형 조각 — 병합 전환 방향이라 무해, 표지 없는 같은 수치·다른 주장 후보 — LLM keep·mergeLosses가 방어, cond 선택이 ratio 아닌 정렬 첫 항목) 수용. 최종 1645 테스트·typecheck 통과.
 - 2026-11-27 ai-social-setting-alias: 코드 변경 없음. coder가 초안 사실 카드로, 오케스트레이터가 원문(lmstudio.ai/blog/0.4.0·changelog 0.4.2) 직접 확인 — n_parallel은 0.4.0 베타 Build 15 노트에만, Max Concurrent Predictions는 블로그 'Parallel Requests' 절의 load option으로만 나오고 별칭·병기 문장 없음. 별칭을 추론해 합치면 원문 밖 주장이라 하지 않음(QA 생략: 변경 없음).
+- 2026-11-27 ai-social-version-anchor: 1회차 FAIL — 높음 #1(실측 문장 근거가 절 factIds로 떨어져 0.4.0·0.4.2 후보 2개 → 불변), 보통 #2(0.4.2에서 빌드 2 중복 삽입)·#3(URL·제목에만 있는 버전 삽입), 낮음 #4·#5. 2회차: 출처별 Build N 절 내용 대조로 유일 최다 출처 채택.
+- 2026-11-27 ai-social-version-anchor: 2회차 FAIL — 보통 #1(late 경로 무효 카드 제거 뒤 0.4.0 단일 후보를 내용 대조 없이 채택), 낮음 #2(픽스처 인공물)·#3(배포 미탐). 3회차: 단일 후보도 내용 대조 필수.
+- 2026-11-27 ai-social-version-anchor: 3회차 PASS(한도). 남은 낮음 3(단일 후보 내용 대조 1토큰 기준이 약함, 테스트 이름 잔재, 영문·숫자 토큰 없는 문장 미탐) 수용. 최종 1668 테스트·typecheck 통과.
