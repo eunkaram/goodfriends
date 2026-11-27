@@ -148,3 +148,6 @@
 - 2026-11-27 ai-social-version-anchor: 2회차 FAIL — 보통 #1(late 경로 무효 카드 제거 뒤 0.4.0 단일 후보를 내용 대조 없이 채택), 낮음 #2(픽스처 인공물)·#3(배포 미탐). 3회차: 단일 후보도 내용 대조 필수.
 - 2026-11-27 ai-social-version-anchor: 3회차 PASS(한도). 남은 낮음 3(단일 후보 내용 대조 1토큰 기준이 약함, 테스트 이름 잔재, 영문·숫자 토큰 없는 문장 미탐) 수용. 최종 1668 테스트·typecheck 통과.
 - 2026-11-27 docs-20261127: 범위 START=cff5eb5..HEAD(미뤄 둔 이전 사이클 포함). ai-social/README.md만 수정(설정표 WRITER_RESERVE_MS·WRITER_MIN_CALL_MS 추가, WRITER_MAX_LLM_CALLS 250→320 정정 — config.ts 대조, 시간·잘림·결정적 보정 설명, 알려진 한계). 루트 README·AGENTS.md·docs/ 해당 없음. QA 생략(문서만).
+- 2026-11-27 START=11c778f (PyRot3KRwb8 후속 eval-time·intro-overflow·cheap-polish, Bryan '진행해'(결함 수정 제안에 대한 답)로 계획 승인 갈음, QA 최대 3회)
+- 2026-11-27 ai-social-eval-time: 1회차 FAIL — 보통 #1(재평가가 바뀐 문장만 보내 앞 문장 문맥 소실 → 지시어 뒤 문장 위반 놓침), 낮음 #2~#4. coder sed -i 임시 로그 1회(Edit 복원, QA 잔재 없음 확인) 기록. 2회차 PASS(낮음 7) → 3회차 수정.
+- 2026-11-27 ai-social-eval-time: 3회차 PASS(한도). 남은 낮음 6(캐시 키에 위치 없음, 제목 변경 시 본문 캐시 유지, 테스트 이름·범위 불일치 3건, dedupVoice 재검증 전용 테스트 없음) 수용. 실제 시간 단축은 재생성 실측으로 확인. 최종 1676 테스트·typecheck 통과.

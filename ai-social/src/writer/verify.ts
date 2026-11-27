@@ -632,7 +632,25 @@ interface EvalOpts {
   sectionDedup?: boolean;
   /** 의미 중복 판정 기록(운영자가 왜 중복이 남았는지 보는 용도). 있으면 섹션별 판정을 남긴다. */
   trace?: DedupTrace;
+  /**
+   * 리뷰어 판정 캐시(ai-social-eval-time). 같은 호출 흐름의 평가·재평가가 공유한다: 글자·근거 표식·연결어·부재 표현이 그대로인 항목은
+   * 이전 판정을 재사용하고 바뀐 항목(새로 쓴 문장·병합문)만 리뷰어에 보낸다(줄어드는 것은 비싼 리뷰어 호출뿐 — 섹션 중복 판정 등은 그대로). 원문·카드·항목 입력·앞 문장이 같으면 판정 입력도 같다고 본다(알려진 잔여 한계는 handoff).
+   * 문맥: 키에 리뷰어 목록 평면 순서의 바로 앞 문장(코드 줄 포함·절 경계 넘음)이 들어가 앞 문장이 바뀌면 뒤 문장 캐시가 무효가 되고("이 경우 …" 류 재판정),
+   * 바뀐 문장의 바로 앞 문장은 문맥으로 함께 보낸다(문맥 전용: 판정은 캐시 유지, sameAs만 새 응답 사용).
+   * 재사용한 판정의 sameAs는 버린다(번호가 이전 목록 기준). 바뀐 문장과 핵심어가 겹치는 캐시 문장 몇 개를 함께 보내 sameAs 판정 기회를 유지하고,
+   * 그 밖의 캐시 문장과의 중복은 섹션 단위 중복 판정(sectionDedup, 캐시 없이 매번)·결정적 후보 경로(dedupVoice·절 안 재진술)에 맡긴다.
+   */
+  reviewCache?: Map<string, SentenceReview>;
 }
+
+/** 리뷰어 판정 캐시 키: 리뷰어 프롬프트에 들어가는 항목 입력 전부 + 같은 절 바로 앞 문장(문맥). */
+export function reviewKey(e: ReviewEntry, prev = ''): string {
+  return JSON.stringify([e.kind, e.text, e.cardIds, e.srcIds ?? [], e.connective ? [e.connective.original, e.connective.added] : null, e.absence ?? null, prev]);
+}
+
+/** 바뀐 문장 하나당 sameAs 기회용으로 함께 보내는 캐시 문장 수 / 평가 한 번의 총 상한(호출 수 증가를 작게) */
+const CACHE_PEER_PER_CHANGED = 2;
+const CACHE_PEER_TOTAL = 6;
 
 /** 중복 정리 단계별 진단 기록(review.dedupTrace). 단계가 실행됐나·후보였나·판정·거절 사유. */
 export interface DedupTrace {
@@ -865,7 +883,69 @@ async function evaluate(draft: Draft, cards: Map<string, CardRef>, deps: WriterD
     });
   }
 
-  const reviews = await runReviewer(entries.map((e) => e.entry), cards, deps, sources);
+  // 리뷰어: 캐시에 같은 입력의 판정이 있는 항목은 재사용하고, 새·바뀐 항목만 보낸다(원문 전체가 호출마다 붙어 호출당 시간이 크다)
+  const cache = opts.reviewCache;
+  // 리뷰어 목록(평면 순서)에서 바로 앞 문장 항목(코드 줄 포함·절 경계 넘음; 첫 문장·제목·소제목은 ''): 캐시 키 문맥이자 재평가 목록에 함께 보내는 문맥 문장
+  const prevIdx: number[] = entries.map(() => -1);
+  {
+    let last = -1;
+    entries.forEach((e, i) => {
+      if (e.ref.kind !== 'sentence') return;
+      prevIdx[i] = last;
+      last = i;
+    });
+  }
+  /** 문맥·sameAs 기회용으로만 함께 보낸 캐시 문장(판정은 캐시 유지, sameAs만 새 응답 사용 — 앞 문장 문맥 없이 다시 판정해 과잉 위반이 나오지 않게) */
+  const ctxOnly = new Set<number>();
+  const prevText = (i: number) => (prevIdx[i] >= 0 ? entries[prevIdx[i]].entry.text : '');
+  const preKeys = entries.map((e, i) => reviewKey(e.entry, prevText(i)));
+  const reviews: (SentenceReview | undefined)[] = entries.map((_, i) => {
+    const hit = cache?.get(preKeys[i]);
+    if (!hit) return undefined;
+    const { sameAs: _drop, ...rest } = hit;
+    return { ...rest };
+  });
+  const todoSet = new Set(entries.map((_, i) => i).filter((i) => !(cache && reviews[i])));
+  if (cache && todoSet.size > 0 && todoSet.size < entries.length) {
+    const changed = [...todoSet];
+    // 문맥: 바뀐 문장의 바로 앞 문장도 함께 보낸다(뒤 문장은 키에 앞 문장이 있어 앞이 바뀌면 이미 todo)
+    for (const i of changed) if (prevIdx[i] >= 0 && !todoSet.has(prevIdx[i])) { todoSet.add(prevIdx[i]); ctxOnly.add(prevIdx[i]); }
+    // sameAs 기회: 바뀐 문장과 핵심어가 둘 이상 겹치는 캐시 문장 몇 개(문장당 2개·전체 6개 상한)
+    const kws = new Map<number, Set<string>>();
+    const kwOf = (i: number) => { let k = kws.get(i); if (!k) { k = dupKeywords(entries[i].entry.text); kws.set(i, k); } return k; };
+    let peers = 0;
+    for (const i of changed) {
+      if (entries[i].ref.kind !== 'sentence' || entries[i].code) continue;
+      const scored: { j: number; shared: number }[] = [];
+      entries.forEach((o, j) => {
+        if (todoSet.has(j) || o.ref.kind !== 'sentence' || o.code) return;
+        let shared = 0;
+        for (const k of kwOf(i)) if (kwOf(j).has(k)) shared++;
+        if (shared >= DUP_SHARED_MIN) scored.push({ j, shared });
+      });
+      scored.sort((a, b) => b.shared - a.shared || a.j - b.j);
+      for (const { j } of scored.slice(0, CACHE_PEER_PER_CHANGED)) {
+        if (peers >= CACHE_PEER_TOTAL) break;
+        todoSet.add(j);
+        ctxOnly.add(j);
+        peers++;
+      }
+    }
+  }
+  const todo = [...todoSet].sort((a, b) => a - b);
+  if (todo.length > 0) {
+    const fresh = await runReviewer(todo.map((i) => entries[i].entry), cards, deps, sources);
+    fresh.forEach((r, k) => {
+      const idx = todo[k];
+      // 문맥 전용 항목: 응답이 빠져도(r 없음) 캐시 판정을 유지한다 — 직전 평가에서 위반 없이 통과한 문장이고 이번엔 문맥·sameAs 용도로만 보냈다.
+      // 바뀐 항목(캐시 미스)은 응답이 빠지면 reviews가 비어 '리뷰어가 판정하지 않음' 위반(fail-closed)이 된다.
+      if (!r) return;
+      // sameAs는 todo 목록 번호 → 전체 목록 번호로
+      const sameAs = r.sameAs ? todo[r.sameAs - 1] + 1 : undefined;
+      if (ctxOnly.has(idx)) { if (sameAs && reviews[idx]) reviews[idx] = { ...reviews[idx]!, sameAs }; return; }
+      reviews[idx] = sameAs ? { ...r, sameAs } : r;
+    });
+  } else deps.log?.('[verify] 리뷰어 호출 생략: 모든 항목이 직전 판정과 같은 입력');
 
   // 리뷰어가 "주제 무관"으로 지적한 카드·출처를 근거로 든 문장도 같은 사유로 건다(제목·소제목에서만 지적해도 본문에 남지 않게)
   const offTopic = offTopicRefs(reviews, entries.map((x) => x.entry));
@@ -880,6 +960,7 @@ async function evaluate(draft: Draft, cards: Map<string, CardRef>, deps: WriterD
   const sentences: ReviewedSentence[] = [];
   const factStats = { total: 0, failed: 0 };
   const clean = new Set<number>(); // 위반 없는 문장 항목(entries 인덱스)
+  const violated = new Set<number>(); // 위반이 있는 항목(제목·소제목 포함, entries 인덱스)
   entries.forEach((e, i) => {
     let voiceExempt = false; // 마커가 달렸지만 리뷰어가 voice(noNewClaim)로 확인해 마커를 뗀 문장
     const isSentence = e.entry.kind === 'sentence';
@@ -1020,8 +1101,25 @@ async function evaluate(draft: Draft, cards: Map<string, CardRef>, deps: WriterD
         for (let ri = reasons.length - 1; ri >= 0; ri--) if (reasons[ri].startsWith('리뷰어:')) reasons.splice(ri, 1);
       }
     }
-    if (reasons.length) violations.push({ unit: e.ref, text: e.entry.text, reasons: reasons.map((r) => (isSentence ? r : `${label}: ${r}`)), ...(rv ? { rv } : {}) });
+    if (reasons.length) {
+      violations.push({ unit: e.ref, text: e.entry.text, reasons: reasons.map((r) => (isSentence ? r : `${label}: ${r}`)), ...(rv ? { rv } : {}) });
+      violated.add(i);
+    }
   });
+
+  // 판정 캐시 기록: 이번 평가에서 위반이 없던 항목만(위반 문장은 고쳐 쓰기 시도 뒤 같은 글자로 남아도 리뷰어에게 다시 묻는다 — 흔들리는 판정을 굳히지 않는다).
+  // 판정 중 마커가 바뀐 문장(voice 면제로 마커 제거·출처 자동 부착)은 바뀐 모습으로도 같은 판정을 찾을 수 있게 한 번 더 둔다
+  if (cache) {
+    const plain = (rv: SentenceReview): SentenceReview => { const { sameAs: _s, ...rest } = rv; return rest; };
+    entries.forEach((e, i) => {
+      const rv = reviews[i];
+      if (!rv || violated.has(i)) return;
+      cache.set(preKeys[i], plain(rv));
+      if (!e.sentence || e.entry.kind !== 'sentence') return;
+      const post = reviewKey({ ...e.entry, cardIds: e.sentence.cardIds, srcIds: e.sentence.srcIds }, prevText(i));
+      if (post !== preKeys[i] && !cache.has(post)) cache.set(post, plain(rv));
+    });
+  }
 
   // 의미 중복: 리뷰어가 "N번 문장과 같은 사실"로 표시한 문장들을 묶는다(위반이 없는 문장끼리, 명령 줄 제외)
   const parent = new Map<number, number>();
@@ -5472,7 +5570,8 @@ export async function verifyDraft(
   };
   let result: EvalResult;
   try {
-    const evalOpts = { style, sources: bundle.sources, sectionDedup: true, trace };
+    // 평가·재평가·병합 재평가·뒤 단계 재검증이 판정 캐시를 공유한다: 바뀐 문장(+새 병합문)만 리뷰어에 다시 보낸다(ai-social-eval-time)
+    const evalOpts = { style, sources: bundle.sources, sectionDedup: true, trace, reviewCache: new Map<string, SentenceReview>() };
     result = await stage('평가', () => evaluate(draft, cards, deps, evalOpts));
     review.rounds = 1;
     review.sentences = result.sentences;
@@ -5486,6 +5585,7 @@ export async function verifyDraft(
       recordDrops(fixed.dropped);
       if (draft.sections.length === 0) return discard(['수정 후 본문이 비었다']);
       if (fixed.fixes.length === 0 && fixed.merged.length === 0 && fixed.dropped.length === 0 && result.violations.length === 0) break; // 병합만 남았는데 병합이 안 됐으면 같은 평가를 되풀이하지 않는다
+      // 위반 문장이 없는 항목은 판정 캐시로 리뷰어 호출을 건너뛴다(위반 문장은 항상 다시 묻고, 섹션 단위 중복 판정 sectionDedup은 캐시 없이 후보가 있으면 매번 돈다). 다음 라운드의 고쳐 쓰기 재시도는 그대로 한다
       result = await stage('재평가', () => evaluate(draft, cards, deps, evalOpts));
       review.rounds++;
       review.sentences = result.sentences;
