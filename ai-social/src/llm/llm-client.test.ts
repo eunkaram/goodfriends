@@ -230,3 +230,98 @@ describe('LlmClient reasoning option', () => {
     vi.useRealTimers();
   });
 });
+
+describe('LlmClient reasoning 잘림 재시도(ai-social-truncation-retry)', () => {
+  beforeEach(() => {
+    process.env = { ...originalEnv };
+    process.env.LLM_PROVIDER = '';
+    process.env.OPENROUTER_API_KEY = '';
+    process.env.LLM_FALLBACK_TO_OPENROUTER = '';
+    process.env.LOCAL_LLM_BASE_URL = 'http://local.test/v1';
+    process.env.LOCAL_LLM_MODEL = 'local-model';
+  });
+  afterEach(() => {
+    global.fetch = originalFetch;
+    process.env = { ...originalEnv };
+    vi.useRealTimers();
+  });
+  const cut = { ok: true, json: async () => ({ choices: [{ message: { content: '', reasoning_content: 'cut' }, finish_reason: 'length' }] }) } as any;
+  const okJson = { ok: true, json: async () => ({ choices: [{ message: { content: '{"a":1}', reasoning_content: 'r' }, finish_reason: 'stop' }] }) } as any;
+  const sent = (fetchMock: any) => fetchMock.mock.calls.map((c: any) => JSON.parse(c[1].body).max_tokens);
+
+  it('첫 응답이 length로 끊기면 max_tokens를 2배로 키워 재시도해 성공', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockResolvedValueOnce(cut).mockResolvedValueOnce(okJson);
+    global.fetch = fetchMock as any;
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const p = (await freshLlmClient()).chat([{ role: 'user', content: 'x' }], true, { reasoning: true, maxTokens: 8000 });
+    await vi.runAllTimersAsync();
+    expect(await p).toBe('{"a":1}');
+    expect(sent(fetchMock)).toEqual([8000, 16000]);
+    errSpy.mockRestore();
+    warnSpy.mockRestore();
+  });
+
+  it('잘림이 반복되면 최대 3회(1x·2x·4x)까지 키워 보내고 그래도 끊기면 throw', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockResolvedValue(cut);
+    global.fetch = fetchMock as any;
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const p = (await freshLlmClient()).chat([{ role: 'user', content: 'x' }], false, { reasoning: true, maxTokens: 4000 });
+    const assertion = expect(p).rejects.toThrow(/reasoning/);
+    await vi.runAllTimersAsync();
+    await assertion;
+    expect(sent(fetchMock)).toEqual([4000, 8000, 16000]);
+    errSpy.mockRestore();
+    warnSpy.mockRestore();
+  });
+
+  it('잘림이 아닌 오류(HTTP 500)는 같은 max_tokens로 1회만 재시도(기존 동작 불변)', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockResolvedValueOnce(mockFailResponse(500)).mockResolvedValueOnce(okJson);
+    global.fetch = fetchMock as any;
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const p = (await freshLlmClient()).chat([{ role: 'user', content: 'x' }], true, { reasoning: true, maxTokens: 8000 });
+    await vi.runAllTimersAsync();
+    await p;
+    expect(sent(fetchMock)).toEqual([8000, 8000]);
+    errSpy.mockRestore();
+  });
+
+  it('escalateMaxTokens: 2배·절대 상한·컨텍스트(입력 길이) 안으로 제한, 더 못 키우면 그대로', async () => {
+    vi.resetModules();
+    const { escalateMaxTokens, MAX_TOKENS_CAP } = await import('./llm-client.js');
+    const small = [{ role: 'user' as const, content: 'x' }];
+    expect(escalateMaxTokens(8000, small)).toBe(16000);
+    expect(escalateMaxTokens(undefined, small)).toBe(4096);
+    expect(escalateMaxTokens(30000, small)).toBe(MAX_TOKENS_CAP);
+    expect(escalateMaxTokens(MAX_TOKENS_CAP, small)).toBe(MAX_TOKENS_CAP);
+    // 입력이 컨텍스트 대부분이면 남은 자리 안으로만
+    // 입력 추정은 글자 1자=1토큰(한글 보수)
+    const big = [{ role: 'user' as const, content: '가'.repeat(120000) }];
+    const grown = escalateMaxTokens(8000, big);
+    expect(grown).toBe(131072 - 120000 - 1024);
+    expect(grown).toBeGreaterThan(8000);
+    const huge = [{ role: 'user' as const, content: '가'.repeat(130500) }];
+    expect(escalateMaxTokens(8000, huge)).toBe(8000);
+  });
+
+  it('폴백 공급자에는 키운 값이 아니라 원래 max_tokens를 보낸다', async () => {
+    vi.useFakeTimers();
+    process.env.OPENROUTER_API_KEY = 'sk-or-test';
+    process.env.OPENROUTER_BASE_URL = 'https://openrouter.test/v1';
+    process.env.OPENROUTER_MODEL = 'or-model';
+    const fetchMock = vi.fn().mockResolvedValueOnce(cut).mockResolvedValueOnce(mockFailResponse(500)).mockResolvedValueOnce(okJson);
+    global.fetch = fetchMock as any;
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const p = (await freshLlmClient()).chat([{ role: 'user', content: 'x' }], true, { reasoning: true, maxTokens: 8000 });
+    await vi.runAllTimersAsync();
+    await p;
+    expect(sent(fetchMock)).toEqual([8000, 16000, 8000]);
+    errSpy.mockRestore();
+    warnSpy.mockRestore();
+  });
+});

@@ -112,3 +112,7 @@
 - 2026-11-26 ai-social-voice-meta: 1회차 FAIL — 보통 #1(isMentionOnlySentence 한글 뒤  항상 거짓, 문두 접속 분기 죽음), 낮음 #2(편집자 meta 오지적 시 정상 판단 voice도 삭제)·#3·#4 함께 2회차.
 - 2026-11-26 ai-social-voice-meta: 2회차 PASS. 남은 낮음 3(사실 토큰 가드 테스트가 다른 이유로 통과·의미 예고 분기 목록 뒤 조건 없음·휴리스틱 미탐/과탐 예 2) 마지막 3회차로 수정.
 - 2026-11-26 ai-social-voice-meta: 3회차 PASS(한도). 남은 낮음 3(중복 테스트·이름, 일반화 서술어 활용형 미탐, 목적어 1개 출처 주어 문장 언급 판정 — 수정 경로행) 수용. 실측 초안 과탐 0(QA 확인). 최종 1304 테스트·typecheck 통과.
+- 2026-11-26 START=cff5eb5 (truncation-retry·stage-budget, '모두 고쳐 반복수정, 최대 3회' 지시로 계획 승인 갈음)
+- 2026-11-26 ai-social-truncation-retry: 1회차 FAIL — 보통 #1(repairOrphans 재평가 잘림 미흡수→폐기)·#2(선택 단계 재평가 잘림 테스트 무효), 낮음 #3(보강 3단계 분류 근거 없음)·#4(폴백에 키운 max_tokens)·#5(토큰 추정 과소) 함께 2회차.
+- 2026-11-26 ai-social-truncation-retry: 2회차 PASS. 남은 낮음 2(이음 테스트 제목 과장·새 흡수 분기 2곳 테스트 없음) 마지막 3회차로 수정. coder가 handoff를 heredoc으로 추가(코드는 Edit) — 기록.
+- 2026-11-26 ai-social-truncation-retry: 3회차 PASS(한도). 남은 낮음 2(skipOnTruncation 래퍼의 verifyDraft end-to-end 테스트 없음 — 프로브로 동작 확인, 잘림 흡수 시 dedupTrace.merges에 merged 기록 잔존 — 진단 기록만) 수용. 최종 1321 테스트·typecheck 통과.

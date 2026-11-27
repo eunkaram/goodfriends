@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../db/database.js';
+import { ReasoningTruncatedError } from '../llm/thinking.js';
 import { RobotsChecker } from './robots.js';
 import { runWriterPipeline, type WriterRunDeps, type WriterSteps } from './run.js';
 import { HttpClient } from './sources/http.js';
@@ -220,6 +221,24 @@ describe('runWriterPipeline', () => {
     const r = await runWriterPipeline(persona, 'qna', deps);
     expect(r.status).toBe('discarded');
     expect(r.reasons[0]).toContain('pipeline-error: db locked');
+  });
+
+  it('필수 단계(작성·검수)가 reasoning 잘림으로 끝까지 실패하면 pipeline-error로 폐기(ai-social-truncation-retry)', async () => {
+    deps.steps = stubSteps({ writePost: async () => { throw new ReasoningTruncatedError('reasoning 모드 응답이 토큰 상한(length)에서 끊겼다'); } });
+    const r = await runWriterPipeline(persona, 'qna', deps);
+    expect(r.status).toBe('discarded');
+    expect(r.reasons[0]).toContain('pipeline-error');
+    expect(r.reasons[0]).toContain('토큰 상한');
+  });
+
+  it('제목 틀 재생성(회복 가능) 호출이 잘림으로 실패해도 글은 passed, 원래 제목 유지·기록', async () => {
+    deps.titleHistory = ['Ollama 새 버전 정리'];
+    deps.llm = mockLlm(() => { throw new ReasoningTruncatedError('reasoning 모드 응답이 비었다(thinking 잘림 가능성)'); });
+    deps.steps = stubSteps({ writePost: async () => passedWrite() });
+    const r = await runWriterPipeline(persona, 'qna', deps);
+    expect(r.status).toBe('passed');
+    expect(r.title).toBe('Ollama 새 버전 정리');
+    expect(r.review?.titleFrame?.note).toContain('제목 재생성 호출 실패');
   });
 
   it('수동 주제 지정: pickTopic을 건너뛰고 seed를 topic으로, registry 후보를 보충(rest)으로 쓰며 minSources=2·topicOptional로 번들을 만든다', async () => {

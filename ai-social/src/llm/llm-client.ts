@@ -4,7 +4,7 @@ import { resolveProviders, type LlmProviderConfig } from './provider.js';
 import { sanitizeLlmText } from './sanitize.js';
 import { pickCommentFormat } from './comment-formats.js';
 import { buildPersonaPromptPrefix } from './persona-prompt.js';
-import { extractChatContent } from './thinking.js';
+import { extractChatContent, ReasoningTruncatedError } from './thinking.js';
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
@@ -26,6 +26,27 @@ export interface ChatOptions {
 
 const CHAT_TIMEOUT_MS = 30000;
 const CHAT_RETRY_DELAY_MS = 1000;
+const DEFAULT_MAX_TOKENS = 2048;
+/** 모델 컨텍스트(토큰). 잘림 재시도의 max_tokens는 입력 길이를 뺀 나머지 안으로 제한한다. */
+const CONTEXT_TOKENS = 131072;
+/** 잘림 재시도가 키울 수 있는 max_tokens 절대 상한(thinking이 이보다 길면 더 키워도 소용이 적다). */
+export const MAX_TOKENS_CAP = 32768;
+/** 입력 토큰 보수 추정: 한글 등 토큰/글자 비율이 높은 입력을 고려해 글자 수 1자 = 1토큰으로 센다(과대 추정=안전 쪽). */
+const CHARS_PER_TOKEN_ESTIMATE = 1;
+const CONTEXT_MARGIN_TOKENS = 1024;
+
+/**
+ * reasoning 잘림 재시도용 max_tokens: 현재 값의 2배, 단 MAX_TOKENS_CAP과 (컨텍스트 − 입력 추정 − 여유) 이내.
+ * 더 키울 수 없으면 현재 값을 그대로 돌려준다.
+ */
+export function escalateMaxTokens(current: number | undefined, messages: ChatMessage[]): number {
+  const cur = current ?? DEFAULT_MAX_TOKENS;
+  const inputChars = messages.reduce((n, m) => n + m.content.length, 0);
+  const inputTokens = Math.ceil(inputChars / CHARS_PER_TOKEN_ESTIMATE);
+  const room = Math.max(0, CONTEXT_TOKENS - inputTokens - CONTEXT_MARGIN_TOKENS);
+  const next = Math.min(cur * 2, MAX_TOKENS_CAP, room);
+  return next > cur ? Math.floor(next) : cur;
+}
 
 /**
  * 원래 글 생성 프롬프트에만 있던 "AI 티 나는 문체" 금지 규칙. 2026-09-14 prod 피드 감사 결과
@@ -94,7 +115,7 @@ export class LlmClient {
       // 명시 안 하면 일부 OpenRouter 백엔드(예: gpt-oss-20b:free의 GMICloud)가 완성 토큰 상한을
       // 모델의 전체 컨텍스트 길이로 잡아버려서 "입력+출력이 컨텍스트 초과"로 항상 400이 남
       // (2026-09-06 prod에서 실제로 겪음). 우리 응답은 길어야 포스트 몇 문단이라 2048이면 충분.
-      max_tokens: options.maxTokens ?? 2048,
+      max_tokens: options.maxTokens ?? DEFAULT_MAX_TOKENS,
     };
 
     if (options.reasoning !== undefined && provider.name === 'local') {
@@ -144,26 +165,39 @@ export class LlmClient {
    * 뻔한 대체 문구 대신 null을 반환해 이번 턴을 스킵)는 각자 실패 처리 방식을 가지고 있음.
    */
   public async chat(messages: ChatMessage[], jsonMode = false, options: ChatOptions = {}): Promise<string> {
-    try {
-      return await this.chatOnce(messages, jsonMode, this.primary, options);
-    } catch (firstErr: any) {
-      console.error(`[LlmClient:${this.primary.name}] Chat completion failed (attempt 1):`, firstErr.message);
-      await new Promise((resolve) => setTimeout(resolve, CHAT_RETRY_DELAY_MS));
+    // reasoning 잘림(ReasoningTruncatedError)이면 같은 상한으로 다시 보내도 같은 이유로 끊기므로 재시도마다 max_tokens를 키운다.
+    // 잘림은 상한을 키운 재시도를 1회 더 허용한다(기본 2회 → 최대 3회: 1x·2x·4x). 시간 초과·HTTP 오류 등 다른 실패는 기존대로 같은 요청을 1회 재시도.
+    // 이 재시도는 모두 호출 1회 안에서 일어나므로 RunBudget의 호출 수 집계(래퍼 1회 = 1호출)와 어긋나지 않는다.
+    let opts = options;
+    let maxPrimaryAttempts = 2;
+    let lastErr: any;
+    for (let attempt = 1; attempt <= maxPrimaryAttempts; attempt++) {
       try {
-        return await this.chatOnce(messages, jsonMode, this.primary, options);
-      } catch (secondErr: any) {
-        console.error(`[LlmClient:${this.primary.name}] Chat completion failed (attempt 2):`, secondErr.message);
-
-        if (!this.fallback) throw secondErr;
-
-        console.warn(`[LlmClient] ${this.primary.name} 실패 → ${this.fallback.name}로 폴백 시도`);
-        try {
-          return await this.chatOnce(messages, jsonMode, this.fallback, options);
-        } catch (fallbackErr: any) {
-          console.error(`[LlmClient:${this.fallback.name}] Fallback also failed:`, fallbackErr.message);
-          throw fallbackErr;
+        return await this.chatOnce(messages, jsonMode, this.primary, opts);
+      } catch (err: any) {
+        lastErr = err;
+        console.error(`[LlmClient:${this.primary.name}] Chat completion failed (attempt ${attempt}):`, err.message);
+        if (err instanceof ReasoningTruncatedError) {
+          const grown = escalateMaxTokens(opts.maxTokens, messages);
+          if (grown > (opts.maxTokens ?? DEFAULT_MAX_TOKENS)) {
+            console.warn(`[LlmClient] reasoning 잘림 → max_tokens ${opts.maxTokens ?? DEFAULT_MAX_TOKENS} → ${grown}로 재시도`);
+            opts = { ...opts, maxTokens: grown };
+            if (attempt === maxPrimaryAttempts && maxPrimaryAttempts === 2) maxPrimaryAttempts = 3;
+          }
         }
+        if (attempt < maxPrimaryAttempts) await new Promise((resolve) => setTimeout(resolve, CHAT_RETRY_DELAY_MS));
       }
+    }
+
+    if (!this.fallback) throw lastErr;
+
+    console.warn(`[LlmClient] ${this.primary.name} 실패 → ${this.fallback.name}로 폴백 시도`);
+    try {
+      // 폴백(OpenRouter 등)은 원래 max_tokens로 호출한다(키운 값은 로컬 thinking 잘림 대응용이라 다른 공급자에 적용하지 않음 — 기존 동작 유지)
+      return await this.chatOnce(messages, jsonMode, this.fallback, options);
+    } catch (fallbackErr: any) {
+      console.error(`[LlmClient:${this.fallback.name}] Fallback also failed:`, fallbackErr.message);
+      throw fallbackErr;
     }
   }
 

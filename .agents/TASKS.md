@@ -44,6 +44,8 @@
 | ai-social-command-token | 명령·태그 토큰 오분리('12b-mlx'→'b-mlx')로 원문에 있는 코드 줄이 삭제되고 예고 문장만 남는 문제 (pfDlGcIHonQ 후속 2026-11-26) | 완료(3회차) | qa | .agents/qa/ai-social-command-token-3.md |
 | ai-social-fix-dup | 수정(fix) 결과가 글의 다른 문장과 같은 내용이 되어 인접 중복이 생기는 문제 (pfDlGcIHonQ 후속 2026-11-26) | 완료(3회차) | qa | .agents/qa/ai-social-fix-dup-3.md |
 | ai-social-voice-meta | 근거 없는 빈 voice·메타 문장 정리(편집자 meta 삭제 거절 완화, 남의 경향 일반화 판정, 단독 '참고로 …언급합니다') (pfDlGcIHonQ 후속 2026-11-26) | 완료(3회차) | qa | .agents/qa/ai-social-voice-meta-3.md |
+| ai-social-truncation-retry | reasoning 응답이 토큰 상한·빈 답으로 끊기면 상한을 늘려 재시도, 회복 가능한 단계는 단계만 다시(글 전체 폐기 방지) (LM Studio 실패 후속 2026-11-26) | 완료(3회차) | qa | .agents/qa/ai-social-truncation-retry-3.md |
+| ai-social-stage-budget | 단계별 시간·호출 기록, 남은 시간이 적으면 선택 단계(다듬기)를 건너뛰고 필수 검증 시간 확보(deadline 폐기 방지) (LM Studio 실패 후속 2026-11-26) | 제안 | qa | |
 
 ## 작업 상세
 
@@ -201,3 +203,13 @@
 - 배경: pfDlGcIHonQ. editorPass meta 지적 다수가 "남는 문장(overlaps)이 지정되지 않음"으로 거절되어 빈 문장·메타 문장이 남음: 도입 "…확인하기 위해 자료에서 관련 내용을 정리하며 문서에 적힌 '변경'의 실체가 무엇인지 확인합니다."(읽기 메타), "이 부분은 문서상으로는 명확한 경계선이 그어져 있는 것으로 보입니다.", 그리고 "v0.40.0에서 '기본 전환'이 의미하는 바는 명확합니다."(예고). 또 근거 없는 남의 경향 일반화 voice: "여기서 좀 걸리는 것은 많은 사용자들이 '새로운 런타임'을 '더 적은 메모리 사용'과 동일시하는 경향입니다.", "이 변경의 영향을 받지 않는 사용자들이 생각보다 많다는 점을 문서에서 확인할 수 있습니다." 단독 문단 "참고로 Ollama 블로그는 M5 칩에서의 GPU Neural Accelerators 활용도 언급합니다."(내용 없이 언급만 전함).
 - 요구: (1) 편집자 meta delete는 overlaps가 없어도 — 마커 없는 비사실 voice 문장이고 드문 토큰(이름·수치·식별자)이 없거나 글 다른 곳에 다 있으면 — 삭제 허용(역할 보호 유지: 절 voice 0·opinion 마지막 voice 등). 사실 문장(마커·수치 있는 문장)을 meta로 지적하면 계속 거절. (2) 남의 인식·경향·다수 일반화("많은 사용자들이 ~하는 경향", "~가 생각보다 많다", "대부분 ~라고 생각") 문장은 근거 없으면 voice여도 unsupported(기계 판정 + 리뷰어 프롬프트 규칙) → 수정/삭제. (3) "참고로 X는 Y도 언급합니다/다룹니다"처럼 내용 없이 언급 사실만 전하는 문장은 카드 근거로 내용을 한 문장으로 쓰거나(기존 수정 경로) 삭제. (4) 실측 문장 회귀 테스트.
 - 완료: 회귀 테스트 — 실측 메타 3문장 삭제, 사실 문장 meta 지적은 거절 유지, 역할 보호 유지, 일반화 2문장 unsupported 처리, '참고로 …언급합니다' 정리. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-truncation-retry
+- 배경: LM Studio 0.4 글 4회 시도 중 2회가 `pipeline-error: reasoning 모드 응답이 비었다(thinking 잘림 가능성)` / `…토큰 상한(length)에서 끊겼다`로 폐기(draft-1795735498899-6c8lfc, draft-1795741000636-ganam4). `LlmClient.chat`(src/llm/llm-client.ts)은 ReasoningTruncatedError에도 같은 요청(같은 max_tokens)을 한 번 더 보낼 뿐이라 같은 이유로 또 끊기고, writer/run.ts가 예외를 받아 글 전체를 폐기. 4번째 실패는 outline 제목 재생성 직후 호출.
+- 요구: (1) ReasoningTruncatedError(빈 답·length·닫히지 않은 think)이면 재시도에서 max_tokens를 키운다(예: 2배, 상한은 컨텍스트 131072 안에서 입력 길이 고려한 안전값). 시간 초과·HTTP 오류 등 다른 실패는 기존 재시도 동작 유지. 예산(RunBudget 호출 상한·남은 시간)과 호출 수 집계가 어긋나지 않게. (2) 어느 writer 호출이 끊겼는지 확인(호출별 maxTokens가 thinking 분량에 비해 작은 곳 — outline·제목 재생성·리뷰어 등)하고, 작게 잡힌 곳은 기본값을 적정하게. (3) 회복 가능한 단계(제목 재생성·편집자 패스·다듬기·병합 판정처럼 실패해도 원래 결과를 유지할 수 있는 단계)에서 잘림이 끝까지 나면 글 전체를 폐기하지 말고 그 단계만 건너뛰고 기록(review 또는 로그). 필수 단계(사실 카드·섹션 작성·최종 리뷰)는 기존대로 실패. 어떤 단계를 회복 가능으로 봤는지 handoff에 표로. (4) 회귀 테스트(모킹: 첫 응답 length → 늘린 상한으로 성공, 회복 가능 단계 잘림 → 글 계속, 필수 단계 잘림 → 폐기).
+- 완료: 회귀 테스트 통과, 잘림 재시도 시 max_tokens가 커짐을 확인, 다른 오류 재시도 동작 불변, 회복 가능 단계 잘림이 pipeline-error 폐기로 이어지지 않음. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-stage-budget
+- 배경: LM Studio 0.4 글 2·3번째 시도가 검수(verify) 단계에서 `deadline`(WRITER_DEADLINE_MS 기본 40분)으로 폐기(draft-1795737911264-e25yyw, draft-1795740329597-0sd0vn). 최근 작업들이 verify에 LLM 호출(병합 재시도·맥락 보충·이음 등)을 더했고, 호출 타임아웃이 남은 시간으로 깎여(`timed out after 4803ms`) 마지막 호출들이 연달아 실패.
+- 요구: (1) 단계별(facts·outline·compose·verify 하위 단계·편집자·이미지 등) 경과 시간·LLM 호출 수를 기록(draft review 또는 trace 필드, 대시보드 노출은 선택). (2) 선택 단계(다듬기·병합 재시도·편집자 패스·dedup 추가 판정 등 건너뛰어도 원 문장이 남는 단계)는 남은 시간이 필수 마무리(최종 리뷰·content-gate·발행)에 필요한 예약분보다 적으면 건너뛰고 기록. 예약분은 실측 근거(이번 기록 또는 테스트 모킹 기준)로 설정값화. 필수 검증을 생략해 미검증 문장을 발행하는 경로는 만들지 않는다. (3) 호출 타임아웃이 남은 시간으로 수 초까지 깎이는 경우 그 호출을 보내지 않고 건너뛰기(선택 단계) 또는 즉시 deadline. (4) 회귀 테스트(모킹 시계·예산: 시간 부족 시 선택 단계 생략 후 passed, 필수 단계 시간 부족은 deadline 폐기, 기록 필드 채워짐). 기본 WRITER_DEADLINE_MS 변경이 필요하면 근거와 함께 handoff에 제안(설정 기본값 변경은 해도 됨, 근거 필수).
+- 완료: 회귀 테스트 통과, 단계별 기록 존재, 시간 부족 시 선택 단계 생략으로 글이 deadline 폐기되지 않음, 필수 검증 생략 경로 없음. `npm test`·`npm run typecheck` 통과.

@@ -1,6 +1,7 @@
 /** ai-social-context-fragment: 산문 속 명령 조각 · 전제 잃은 대조 문장 · 지시 대상 잃은 문장 (vllm 0.34 실측 문장 그대로) */
 import { describe, it, expect } from 'vitest';
 import { commandFragmentOf, findLostReferents, findPremiseLost, referentUnresolved, splitCommandFragments } from './context-fragment.js';
+import { ReasoningTruncatedError } from '../llm/thinking.js';
 import { REFERENT_REPAIR_NOTE, repairContextLost, repairOrphans, verifyDraft } from './verify.js';
 import { buildCardRefs, type Draft, type DraftSentence } from './write-types.js';
 import { mockLlm, persona, sys, usr } from './write-fixtures.js';
@@ -201,6 +202,18 @@ describe('repairContextLost (실측 "전용 추론 GPU" 문장)', () => {
     expect(r.draft.sections[1].paragraphs.flat().map((x) => x.text)).toEqual([PREV1, PREV2]);
     expect(r.records[0].after).toBeNull();
     expect(l.calls.length).toBe(1); // 기계 검사에서 걸려 재평가 호출 없음
+  });
+  it('보충문 재평가(리뷰어)가 reasoning 잘림으로 실패하면 throw 없이 보충문 미채택 → 그 문장만 삭제(ai-social-truncation-retry)', async () => {
+    let truncated = 0;
+    const l = mockLlm((m) => {
+      if (sys(m).includes('전제를 먼저 밝히는')) return JSON.stringify({ action: 'rewrite', text: SUPPLEMENTED.replace('수 있습니다. 전용', '수 있습니다. [F1] 전용').replace(/습니다\.$/, '습니다. [F1]') });
+      if (sys(m).includes('팩트체크 리뷰어')) { truncated++; throw new ReasoningTruncatedError('reasoning 모드 응답이 토큰 상한(length)에서 끊겼다'); }
+      return undefined;
+    });
+    const r = await repairContextLost(draft(), cards(), persona, { llm: l }, undefined, { sources: bundle().sources });
+    expect(truncated).toBe(1); // 잘림 분기가 실제로 실행됐다(되돌리면 throw)
+    expect(r.draft.sections[1].paragraphs.flat().map((x) => x.text)).toEqual([PREV1, PREV2]);
+    expect(r.records[0].after).toBeNull();
   });
   it('LLM이 delete를 내면 삭제', async () => {
     const l = mockLlm((m) => (sys(m).includes('전제를 먼저 밝히는') ? JSON.stringify({ action: 'delete' }) : undefined));

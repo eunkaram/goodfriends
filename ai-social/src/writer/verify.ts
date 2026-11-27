@@ -3,6 +3,7 @@
  * 원칙: 확신할 수 없으면 통과시키지 않는다(파싱 실패·누락도 실패 쪽).
  */
 import { buildPersonaPromptPrefix } from '../llm/persona-prompt.js';
+import { ReasoningTruncatedError } from '../llm/thinking.js';
 import { AI_TELL_BAN_TEXT, parseRegeneratedTitle } from './outline.js';
 import type { AgentPersona } from '../types.js';
 import { TITLE_GUIDE, getBlogStyle, loadBlogStyles, renderStyleBlock, pickFrame, type BlogStyle } from '../personas/blog-styles.js';
@@ -229,7 +230,35 @@ export class ReviewParseError extends Error {
   }
 }
 
-const REASONING_MAX_TOKENS = 8000;
+// thinking이 길어 8000에서 끊기는 사례(LM Studio 실측)가 있어 12000으로 올린다. 그래도 끊기면 LlmClient가 재시도에서 키운다.
+const REASONING_MAX_TOKENS = 12000;
+
+/** reasoning 잘림(빈 답·length·닫히지 않은 think)이 재시도 끝에도 난 오류인지. */
+export function isTruncationError(err: unknown): boolean {
+  return err instanceof ReasoningTruncatedError || (err as any)?.name === 'ReasoningTruncatedError';
+}
+
+/**
+ * 회복 가능한(건너뛰어도 원래 결과가 남는) 선택 단계 실행. 잘림이 끝까지 나면 글을 폐기하지 않고 fallback을 돌려주며
+ * review.skippedStages에 기록한다. 잘림이 아닌 오류(RunAborted·ReviewParseError 등)는 그대로 던진다.
+ */
+export async function skipOnTruncation<T>(
+  stage: string,
+  review: { skippedStages?: { stage: string; reason: string }[] },
+  deps: { log?: (msg: string) => void },
+  fallback: T,
+  fn: () => Promise<T>
+): Promise<T> {
+  try {
+    return await fn();
+  } catch (err: any) {
+    if (!isTruncationError(err)) throw err;
+    const reason = `reasoning 응답 잘림으로 단계 건너뜀(원래 결과 유지): ${String(err?.message ?? err).slice(0, 80)}`;
+    (review.skippedStages ??= []).push({ stage, reason });
+    deps.log?.(`[verify] ${stage}: ${reason}`);
+    return fallback;
+  }
+}
 /** 한 번의 검수 호출에 담는 카드·문장 수 상한(상세한 긴 글에서도 응답이 잘리지 않게). */
 const CLAIM_BATCH = 20;
 const REVIEW_BATCH = 20;
@@ -2112,10 +2141,18 @@ export async function repairOrphans(
   const bad = new Set<number>(); // mini 섹션 인덱스
   let sentences: ReviewedSentence[] = [];
   if (mini.sections.length > 0) {
-    const ev = await evaluate(mini, cards, deps, { skipTitle: true, style, sources: ctx.sources });
-    sentences = ev.sentences;
+    let ev: EvalResult | null = null;
+    try {
+      ev = await evaluate(mini, cards, deps, { skipTitle: true, style, sources: ctx.sources });
+    } catch (err) {
+      if (!isTruncationError(err)) throw err;
+      // 재평가(리뷰어)가 잘림으로 끝까지 실패: 이은 문단은 검증되지 않았으므로 채택하지 않는다 — 기존 이음 실패 규칙(문단 삭제, 지시 대상만 잃은 경우는 그 문장만 삭제)을 그대로 적용해 미검증 문장이 남지 않게 한다. 글은 폐기하지 않는다.
+      deps.log?.('[verify] 문맥 이음 재평가가 reasoning 잘림으로 실패 → 이음 실패로 처리(미검증 문단은 삭제)');
+      for (let k = 0; k < mini.sections.length; k++) bad.add(k);
+    }
+    sentences = ev?.sentences ?? [];
     // 연결어만 문제인 문장은 그 문장만 원래 문장으로 복원하거나 삭제하고 문단은 유지한다. 그 밖의 위반이 있으면 문단 삭제.
-    const sentViol = ev.violations.filter((v): v is Violation & { unit: Extract<UnitRef, { kind: 'sentence' }> } => v.unit.kind === 'sentence');
+    const sentViol = (ev?.violations ?? []).filter((v): v is Violation & { unit: Extract<UnitRef, { kind: 'sentence' }> } => v.unit.kind === 'sentence');
     for (const v of sentViol) if (!(mini.sections[v.unit.s].paragraphs[0][v.unit.q]?.connective && connectiveOnly(v))) bad.add(v.unit.s);
     for (const v of [...sentViol].sort((a, b) => b.unit.q - a.unit.q)) {
       if (bad.has(v.unit.s)) continue;
@@ -2224,8 +2261,16 @@ export async function repairContextLost(
           mergeLosses([sent.text], joined, { collapse: false }).length === 0 &&
           !findPremiseLost(probe).some((f) => f.p === c.p && f.q >= c.q && f.q < c.q + parsed.length);
         if (ok) {
-          const ev = await evaluate({ title: next.title, sections: [{ factIds: sec.factIds, paragraphs: [parsed] }] }, cards, deps, { skipTitle: true, style, sources: ctx.sources });
-          if (ev.violations.length === 0) {
+          let ev: EvalResult | null = null;
+          try {
+            ev = await evaluate({ title: next.title, sections: [{ factIds: sec.factIds, paragraphs: [parsed] }] }, cards, deps, { skipTitle: true, style, sources: ctx.sources });
+          } catch (err) {
+            if (!isTruncationError(err)) throw err;
+            deps.log?.('[verify] 전제 보충문 재평가가 reasoning 잘림으로 실패 → 문장 삭제(기존 실패 규칙)');
+          }
+          if (!ev) {
+            // 미검증 보충문은 채택하지 않는다(replacement 없음 → 그 문장 삭제)
+          } else if (ev.violations.length === 0) {
             replacement = parsed;
             sentences.push(...ev.sentences);
           } else {
@@ -2320,6 +2365,8 @@ export interface ReviewReport {
   titleRecover?: { before: string; reasons: string[]; after?: string; note?: string };
   /** 제목 틀 반복(soft) 검사·재생성 기록(run.ts) */
   titleFrame?: TitleFrameRecord;
+  /** reasoning 응답 잘림으로 건너뛴 선택 단계(원래 결과 유지, ai-social-truncation-retry) */
+  skippedStages?: { stage: string; reason: string }[];
   /** 도입 외 절에 소제목이 없을 때 원인: 입력 초안(개요·본문 작성 단계)에 이미 없었는지, 검증에서 지워졌는지 */
   headingGaps?: string[];
 }
@@ -4887,8 +4934,11 @@ export async function verifyDraft(
       out = await reinforceVoiceSections(out, inputDraft, cards, persona, deps, style, ctx, review);
       out = await ensureReadmeEssentials(out, cards, persona, deps, style, ctx, review);
     } catch (err) {
-      if (!(err instanceof ReviewParseError)) throw err;
-      review.voiceGaps = [...(review.voiceGaps ?? []), `보강 검증 실패: ${err.message}`];
+      // 보강 3단계는 각각 새 초안을 만들어 재검증을 통과해야 채택하므로, 실패(파싱·잘림)하면 직전까지 채택된 초안(out)을 그대로 쓴다(원 초안 유지 가능 → 회복 가능)
+      if (!(err instanceof ReviewParseError) && !isTruncationError(err)) throw err;
+      const msg = String((err as any)?.message ?? err);
+      review.voiceGaps = [...(review.voiceGaps ?? []), `보강 검증 실패: ${msg}`];
+      if (isTruncationError(err)) (review.skippedStages ??= []).push({ stage: '정의·의견·README 보강', reason: `reasoning 응답 잘림으로 단계 건너뜀(직전 초안 유지): ${msg.slice(0, 80)}` });
     }
     // 보강(정의·의견·한계·README 항목)으로 문장이 늘었으면 절 안 재진술을 한 번 더 본다: 보강 문장은 앞선 중복 정리·편집자 단계 뒤에 들어와 기존 문장과 비교된 적이 없다
     // (DTnXx1gFPTo: 한계 절 보강 문장이 "마이그레이션 자체가 … 요구할 수 있음"을 되풀이). 후보 없으면 호출 0, 실패는 원본 유지.
@@ -4911,7 +4961,8 @@ export async function verifyDraft(
           review.sentences = [...review.sentences, ...fixedLate.sentences];
         }
       } catch (err) {
-        if (!(err instanceof ReviewParseError)) throw err;
+        if (!(err instanceof ReviewParseError) && !isTruncationError(err)) throw err;
+        if (isTruncationError(err)) (review.skippedStages ??= []).push({ stage: '보강 문장 재진술 정리', reason: `reasoning 응답 잘림으로 단계 건너뜀(원래 결과 유지): ${String((err as any)?.message ?? err).slice(0, 80)}` });
       }
     }
     // 맥락 조각 정리(ai-social-context-fragment): 전제 잃은 대조 문장은 같은 카드로 전제를 보충하거나 삭제하고,
@@ -4931,7 +4982,8 @@ export async function verifyDraft(
         review.sentences = [...review.sentences, ...fixedCtx.sentences];
       }
     } catch (err) {
-      if (!(err instanceof ReviewParseError)) throw err;
+      if (!(err instanceof ReviewParseError) && !isTruncationError(err)) throw err;
+      if (isTruncationError(err)) (review.skippedStages ??= []).push({ stage: '맥락 조각 정리', reason: `reasoning 응답 잘림으로 단계 건너뜀(원래 결과 유지): ${String((err as any)?.message ?? err).slice(0, 80)}` });
     }
     await lateFixes(out);
     return gated(out);
@@ -5053,7 +5105,7 @@ export async function verifyDraft(
 
     // voice 문장 중복 정리(재진술 삭제·새 해석은 앞 문장에 병합). 병합문은 재평가를 통과해야 한다
     {
-      const dd = await dedupVoice(draft, cards, persona, deps, style, ctx, evalOpts, review);
+      const dd = await skipOnTruncation<{ draft: Draft; evaluated?: EvalResult }>('voice 중복 정리', review, deps, { draft }, () => dedupVoice(draft, cards, persona, deps, style, ctx, evalOpts, review));
       draft = dd.draft;
       if (dd.evaluated) {
         review.sentences = dd.evaluated.sentences;
@@ -5073,11 +5125,11 @@ export async function verifyDraft(
     }
 
     // 절 단위 편집: 사전 필터(dupKeywords)와 무관하게 2문장 이상인 절마다 재진술 삭제·합치기·흐름·깨진 문장 다듬기. 위반이 있으면 그 절만 되돌린다
-    draft = await editSections(draft, cards, persona, deps, style, ctx, review);
+    draft = await skipOnTruncation('절 단위 편집', review, deps, draft, () => editSections(draft, cards, persona, deps, style, ctx, review));
 
     // 절 안 재진술 쌍(편집 패스가 못 고친 것, 명령 줄 건너편 포함): 기계 후보 → 기존 쌍 판정·병합·삭제 경로. 삭제로 지시어 시작 문장이 남으면 문맥 이음
     {
-      const rs = await dedupSectionRestatements(draft, cards, persona, deps, style, ctx, evalOpts, review);
+      const rs = await skipOnTruncation<{ draft: Draft; evaluated?: EvalResult }>('절 안 재진술 정리', review, deps, { draft }, () => dedupSectionRestatements(draft, cards, persona, deps, style, ctx, evalOpts, review));
       draft = rs.draft;
       if (rs.evaluated) {
         review.sentences = rs.evaluated.sentences;
@@ -5096,7 +5148,7 @@ export async function verifyDraft(
 
     // 글 전체 편집자 검토: 소제목 에코·절 경계 넘는 반복·메타 문장·원문 조건 변경·위치 어긋남·문법. 지적마다 따로 검증(실패한 지적만 버림). 삭제로 지시어가 남으면 문맥 이음
     {
-      draft = await finalEditorPass(draft, cards, persona, deps, style, ctx, review);
+      draft = await skipOnTruncation('편집자 패스', review, deps, draft, () => finalEditorPass(draft, cards, persona, deps, style, ctx, review));
       const fixedEditor = await repairOrphans(draft, cards, persona, deps, style, ctx);
       draft = fixedEditor.draft;
       if (fixedEditor.repairs.length > 0) {
