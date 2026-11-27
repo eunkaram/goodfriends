@@ -1197,7 +1197,35 @@ export const TRANSLATIONESE_RULES: { id: string; re: RegExp; message: string }[]
   { id: 'establish', re: /(?:을|를)\s?확립(?:하|합|한|해)/, message: '"~를 확립합니다"(establish의 직역) — "보장합니다/맺습니다/확인해 줍니다" 등으로' },
   { id: 'by-passive', re: /에\s?의(?:해|해서)\s?(?:수행|제공|관리|처리|지원|사용|실행|전달)/, message: '"~에 의해 수행/제공됩니다"(수동태 직역) — 능동형으로' },
   { id: 'have', re: /(?:을|를)\s?가지고\s?있(?:습니다|다|어요|으며|고)/, message: '"~를 가지고 있습니다"(have의 직역) — "~가 있습니다/~를 갖췄습니다"로' },
+  // "beyond the desktop app image"류 비유 직역. "X의 이미지를 넘어"는 이미지(영상)가 아닌 평판·인상 뜻이라 한국어로는 뜻이 흐리다. "~를 벗어나"·다른 "~를 넘어" 표현은 자연스러워 잡지 않는다
+  { id: 'beyond-image', re: /의\s?이미지(?:를|에서)\s?넘어(?:서는|서|선)?(?![가-힣])/, message: '"~의 이미지를 넘어"(beyond the … image의 직역) — 뜻이 흐리니 원문이 말하는 사실("데스크톱 앱 외에 서버에서도 실행할 수 있게 됐다"처럼)로 풀어 쓰세요' },
 ];
+
+/**
+ * 버전·빌드 표기를 뺀다: 점이 2개 이상인 번호("0.4.0", "1.2.3"), v 접두 번호("v2", "v1.0"), 빌드 번호("Build 3", "빌드 2").
+ * 점이 1개인 소수("0.4배", "2.5")와 단위가 붙은 수(배·%·GB·초 등)는 버전이 아니라 측정값이라 남긴다. 한글 앞에서는 \b가 안 맞아 명시적 경계(영문·숫자가 아닌 앞 문자)를 쓴다.
+ */
+function stripVersionTokens(s: string): string {
+  return s
+    .normalize('NFKC')
+    .replace(/(?<![A-Za-z0-9])(?:build|빌드)\s?\d+(?!\d)/gi, ' ')
+    .replace(/(?<![A-Za-z0-9.])v\d+(?:\.\d+)*(?![\d.]|\s?(?:배|%|퍼센트|[KMGT]B|초|ms|명|건|회|개))/gi, ' ')
+    .replace(/(?<![\d.])\d+(?:\.\d+){2,}(?![\d.]|\s?(?:배|%|퍼센트|[KMGT]B|초|ms|명|건|회|개))/gi, ' ');
+}
+
+/**
+ * claimsDiffer가 숫자 차이로 갈랐지만 그 차이가 버전·빌드 표기뿐이면 true(버전·빌드 표기를 뺀 숫자가 같고 가능·부정 표지가 맞서지 않을 때).
+ * 한쪽에만 "0.4.0 Build 3"이 병합돼 붙은 같은 요지 문장을 절 간 재진술 후보로 올리는 데만 쓴다. 숫자 자체가 다른 쌍(기본값 4 ↔ 8)은 false.
+ */
+export function differsOnlyByVersion(a: string, b: string): boolean {
+  if (!claimsDiffer(a, b)) return false;
+  const sa = stripVersionTokens(a);
+  const sb = stripVersionTokens(b);
+  const na = numberTokens(sa);
+  const nb = numberTokens(sb);
+  if (na.length !== nb.length || na.some((v, i) => v !== nb[i])) return false;
+  return !possibilityOpposed(a, b) && hasNegation(a) === hasNegation(b);
+}
 
 export function translationeseReasons(text: string): string[] {
   return TRANSLATIONESE_RULES.filter((r) => r.re.test(text)).map((r) => `${TRANSLATIONESE_PREFIX} ${r.message}`);

@@ -49,8 +49,8 @@
 | ai-social-closing-register | 마무리 지침의 미완결 예시 문구 교체, 연결어미·명사로 끝나는 조각 문장도 말투 위반으로 고치기 (M9yEBLWTdTw 후속 2026-11-26) | 완료(5회차, Bryan 승인) | qa | .agents/qa/ai-social-closing-register-5.md |
 | ai-social-foreign-unit | 원문 외국 문자 단위·낱말(12Гб 등) 정규화·검출 (2cVsTG13o7s 후속 2026-11-27) | 완료(3회차) | qa | .agents/qa/ai-social-foreign-unit-3.md |
 | ai-social-para-split | 문단 첫 문장이 앞 문단에 기대는 주어 없는 이어짐(요청마다…/이전 응답 ID를…) 원인 수정·병합 (2cVsTG13o7s 후속 2026-11-27) | 완료(3회차) | qa | .agents/qa/ai-social-para-split-3.md |
-| ai-social-intro-restate | 절 간 같은 서술 반복(GUI 의존 없이 서버 네이티브로 패키징)·도입 번역투(이미지를 넘어) 정리 (2cVsTG13o7s 후속 2026-11-27) | 진행 | qa | |
-| ai-social-section-fit | 소제목과 맞지 않는 절 내용(/v1/chat·권한 키가 CLI 절에) 재배치 또는 소제목 보정 (2cVsTG13o7s 후속 2026-11-27) | 제안 | qa | |
+| ai-social-intro-restate | 절 간 같은 서술 반복(GUI 의존 없이 서버 네이티브로 패키징)·도입 번역투(이미지를 넘어) 정리 (2cVsTG13o7s 후속 2026-11-27) | 완료(3회차) | qa | .agents/qa/ai-social-intro-restate-3.md |
+| ai-social-section-fit | 소제목과 맞지 않는 절 내용(/v1/chat·권한 키가 CLI 절에) 재배치 또는 소제목 보정 (2cVsTG13o7s 후속 2026-11-27) | 진행 | qa | |
 
 ## 작업 상세
 
