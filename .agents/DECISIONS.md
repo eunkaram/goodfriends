@@ -143,3 +143,4 @@
 - 2026-11-27 START=9bd2fa60754be7a0372ff92d54cd1bca70d2f2a0 (pqTydHVCmRc 후속 3작업 승인: cross-near-repeat·setting-alias·version-anchor)
 - 2026-11-27 ai-social-cross-near-repeat: 1회차 PASS(낮음 4: 주석 위치·술어 다른 같은 수치 오탐·대기열되므 조각·통합 테스트 없음) → 2회차 수정. 2회차 PASS(낮음 6) → 3회차 수정. coder sed -i 1회·cat>>heredoc 1회 — QA 파일 무결성 확인, 기록.
 - 2026-11-27 ai-social-cross-near-repeat: 3회차 PASS(한도). 남은 낮음 3(목록 밖 큐잉 활용형 조각 — 병합 전환 방향이라 무해, 표지 없는 같은 수치·다른 주장 후보 — LLM keep·mergeLosses가 방어, cond 선택이 ratio 아닌 정렬 첫 항목) 수용. 최종 1645 테스트·typecheck 통과.
+- 2026-11-27 ai-social-setting-alias: 코드 변경 없음. coder가 초안 사실 카드로, 오케스트레이터가 원문(lmstudio.ai/blog/0.4.0·changelog 0.4.2) 직접 확인 — n_parallel은 0.4.0 베타 Build 15 노트에만, Max Concurrent Predictions는 블로그 'Parallel Requests' 절의 load option으로만 나오고 별칭·병기 문장 없음. 별칭을 추론해 합치면 원문 밖 주장이라 하지 않음(QA 생략: 변경 없음).
