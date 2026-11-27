@@ -1,5 +1,6 @@
 /** ai-social-cross-repeat: 절 간 반복 후보 · 결론 면제 범위 · 편집자 delete 표식 이전/폐기 (LLM 모킹, t51RKIwn6Hk 실측 문장 그대로) */
 import { describe, it, expect } from 'vitest';
+import { OptionalSkipped } from './budget.js';
 import { crossAnchoredRestatement, rareTokens } from './quality.js';
 import { crossSectionRestatementCandidates, finalEditorPass, isJudgmentVoice, verifyDraft, voiceDupCandidates, type ReviewReport } from './verify.js';
 import { buildCardRefs, type Draft, type DraftSentence } from './write-types.js';
@@ -178,7 +179,25 @@ describe('절 간 후보가 판정·병합 경로로 정리된다(t51RKIwn6Hk �
     expect(j.outcome).toBe('merged');
     expect(j.why).toContain('삭제→병합'); // 뒤 문장에만 있는 정보(수정이 필요·애플리케이션)가 있어 병합
   });
-  it('(b) 결론의 "속도 향상 보장 안 됨" 사실 재진술이 정리되고, 결론의 판단 voice 1문장은 유지된다', async () => {
+  it('시간 부족(OptionalSkipped)이 쌍 판정·편집자 호출 안쪽 catch에 삼켜지지 않고 skippedStages에 표준 문구로 남는다(ai-social-stage-budget)', async () => {
+    const base = llmFor({ [L32]: 'delete' });
+    const throwing = (marker: string) => ({
+      calls: base.calls,
+      chat: (m: any, j?: boolean, o?: any) => {
+        if (sys(m).includes(marker)) throw new OptionalSkipped('남은 시간 부족(테스트)');
+        return base.chat(m, j, o);
+      },
+    });
+    const r1 = await verifyDraft(bundle(), realDraft(), persona, { llm: throwing('재진술 검수자'), style: null });
+    expect(r1.status).toBe('passed');
+    const s1 = (r1.review.skippedStages ?? []).find((s) => s.stage === '절 안 재진술 정리');
+    expect(s1?.reason).toMatch(/^시간 부족으로 선택 단계 건너뜀/);
+    expect(r1.review.dedupTrace!.restate?.note ?? '').not.toContain('쌍 판정 실패');
+    const r2 = await verifyDraft(bundle(), realDraft(), persona, { llm: throwing('마지막으로 읽는 편집자'), style: null });
+    expect(r2.status).toBe('passed');
+    expect((r2.review.skippedStages ?? []).find((s) => s.stage === '편집자 패스')?.reason).toMatch(/^시간 부족으로 선택 단계 건너뜀/);
+  });
+  it('(b) 결론의 "속도 향상 보장 안 됨" 사실 재진술이 정리되고,결론의 판단 voice 1문장은 유지된다', async () => {
     const l = llmFor({ [C37]: 'merge' });
     const r = await verifyDraft(bundle(), realDraft(), persona, { llm: l, style: null });
     const out = flat(r.draft);

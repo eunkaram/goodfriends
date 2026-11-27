@@ -29,4 +29,8 @@ describe('드라이런·writer 한도 기본값', () => {
     if (!process.env.WRITER_DEADLINE_MS) expect(config.writer.deadlineMs).toBe(40 * 60 * 1000);
     if (!process.env.WRITER_MAX_LLM_CALLS) expect(config.writer.maxLlmCalls).toBe(320);
   });
+  it('선택 단계 예약분 기본 6분, 호출 최소 타임아웃 기본 30초(ai-social-stage-budget)', () => {
+    if (!process.env.WRITER_RESERVE_MS) expect(config.writer.reserveMs).toBe(6 * 60 * 1000);
+    if (!process.env.WRITER_MIN_CALL_MS) expect(config.writer.minCallMs).toBe(30 * 1000);
+  });
 });

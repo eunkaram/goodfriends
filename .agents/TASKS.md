@@ -45,7 +45,7 @@
 | ai-social-fix-dup | 수정(fix) 결과가 글의 다른 문장과 같은 내용이 되어 인접 중복이 생기는 문제 (pfDlGcIHonQ 후속 2026-11-26) | 완료(3회차) | qa | .agents/qa/ai-social-fix-dup-3.md |
 | ai-social-voice-meta | 근거 없는 빈 voice·메타 문장 정리(편집자 meta 삭제 거절 완화, 남의 경향 일반화 판정, 단독 '참고로 …언급합니다') (pfDlGcIHonQ 후속 2026-11-26) | 완료(3회차) | qa | .agents/qa/ai-social-voice-meta-3.md |
 | ai-social-truncation-retry | reasoning 응답이 토큰 상한·빈 답으로 끊기면 상한을 늘려 재시도, 회복 가능한 단계는 단계만 다시(글 전체 폐기 방지) (LM Studio 실패 후속 2026-11-26) | 완료(3회차) | qa | .agents/qa/ai-social-truncation-retry-3.md |
-| ai-social-stage-budget | 단계별 시간·호출 기록, 남은 시간이 적으면 선택 단계(다듬기)를 건너뛰고 필수 검증 시간 확보(deadline 폐기 방지) (LM Studio 실패 후속 2026-11-26) | 제안 | qa | |
+| ai-social-stage-budget | 단계별 시간·호출 기록, 남은 시간이 적으면 선택 단계(다듬기)를 건너뛰고 필수 검증 시간 확보(deadline 폐기 방지) (LM Studio 실패 후속 2026-11-26) | 완료(3회차) | qa | .agents/qa/ai-social-stage-budget-3.md |
 
 ## 작업 상세
 

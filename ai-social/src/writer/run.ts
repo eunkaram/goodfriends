@@ -12,14 +12,14 @@ import { isRepeatedTitle } from '../engine/interaction-rules.js';
 import { hasEncodingCorruption } from '../llm/sanitize.js';
 import { checkContentSafety } from '../safety/content-gate.js';
 import type { AgentPersona } from '../types.js';
-import { RunAborted, RunBudget } from './budget.js';
+import { OptionalSkipped, RunAborted, RunBudget, type StageRecord } from './budget.js';
 import { buildResearchBundle } from './facts.js';
 import { fetchArticle } from './fetch-article.js';
 import { attachImages, type AttachedImage, type DownscaleFn, type ImageRejection, type ImageReport, type VisionFn } from './images.js';
 import { buildManualSelection, type ManualTopic } from './manual.js';
 import { fetchGithubReadme } from './readme.js';
 import { reviewTitle } from './verify.js';
-import { fixRepeatedTitleFrame } from './title-frame.js';
+import { fixRepeatedTitleFrame, type TitleFrameRecord } from './title-frame.js';
 import { writePost } from './index.js';
 import type { RobotsChecker } from './robots.js';
 import type { FetchImpl, HttpClient } from './sources/http.js';
@@ -56,7 +56,7 @@ export interface WriterRunDeps {
   recentTexts?: string[];
   /** 같은 페르소나의 최근 제목 이력(자기 passed 초안 + 최근 게시 글). 제목 틀 반복 검사(soft)용 — allowRepeat와 무관하게 항상 넘긴다. 생략하면 recentTexts. */
   titleHistory?: string[];
-  limits?: Partial<{ deadlineMs: number; maxLlmCalls: number }>;
+  limits?: Partial<{ deadlineMs: number; maxLlmCalls: number; reserveMs: number; minCallMs: number }>;
   /** LLM 호출 1회 타임아웃(ms). 기본 config.llm.longTimeoutMs(남은 데드라인으로 다시 줄어든다). */
   timeoutMs?: number;
   now?: () => Date;
@@ -86,6 +86,8 @@ export interface WriterRunResult {
   topic: { url: string; title: string } | null;
   llmCalls: number;
   elapsedMs: number;
+  /** 단계별 경과 시간·LLM 호출 수(하위 단계 포함 경로). 시간 부족으로 건너뛴 선택 단계는 skipped 사유 */
+  stages?: StageRecord[];
 }
 
 export function assertRobots(robots: unknown): asserts robots is RobotsChecker {
@@ -97,20 +99,45 @@ export function assertRobots(robots: unknown): asserts robots is RobotsChecker {
 export async function runWriterPipeline(persona: AgentPersona, category: string, deps: WriterRunDeps): Promise<WriterRunResult> {
   assertRobots(deps.robots);
   const steps: WriterSteps = { pickTopic, buildResearchBundle, writePost, attachImages, reviewTitle, ...deps.steps };
+  const deadlineMs = deps.limits?.deadlineMs ?? config.writer.deadlineMs;
   const budget = new RunBudget({
-    deadlineMs: deps.limits?.deadlineMs ?? config.writer.deadlineMs,
+    deadlineMs,
     maxLlmCalls: deps.limits?.maxLlmCalls ?? config.writer.maxLlmCalls,
+    // 짧은 데드라인(테스트·소규모 설정)에서도 예약분이 전체를 삼키지 않게 데드라인 비율로 상한
+    reserveMs: Math.min(deps.limits?.reserveMs ?? config.writer.reserveMs, Math.floor(deadlineMs * 0.25)),
+    minCallMs: Math.min(deps.limits?.minCallMs ?? config.writer.minCallMs, Math.floor(deadlineMs * 0.05)),
   });
+  const stage = budget.stageRunner();
+  /** run.ts가 직접 감싼 선택 단계(제목 틀·이미지)의 시간 부족 건너뛰기 기록 — review.skippedStages로 합친다 */
+  const timeSkipped: { stage: string; reason: string }[] = [];
+  /** 선택 단계 실행: 시간이 부족하면 fallback을 돌려주고 기록한다. 그 밖의 오류는 그대로 던진다. */
+  const optionalStage = async <T>(name: string, fallback: T, fn: () => Promise<T>): Promise<T> => {
+    const onSkip = (reason: string) => { timeSkipped.push({ stage: name, reason: `시간 부족으로 선택 단계 건너뜀(원래 결과 유지): ${reason}` }); deps.log?.(`[writer] ${name}: ${reason}`); };
+    try {
+      return await budget.run(name, fn, { optional: true, onSkip });
+    } catch (err) {
+      if (err instanceof OptionalSkipped) return fallback;
+      throw err;
+    }
+  };
   const base = { personaId: persona.id, category };
   let topic: WriterRunResult['topic'] = null;
   let partial: Partial<WriterRunResult> = {};
 
-  const finish = (r: Partial<WriterRunResult> & Pick<WriterRunResult, 'status' | 'reasons'>): WriterRunResult => ({
-    ...base,
-    title: '', body: '', sources: [], facts: [], review: null, images: [], imageRejections: [],
-    topic, llmCalls: budget.llmCalls, elapsedMs: budget.elapsedMs(),
-    ...r,
-  });
+  const finish = (r: Partial<WriterRunResult> & Pick<WriterRunResult, 'status' | 'reasons'>): WriterRunResult => {
+    // 단계별 시간·호출 수 기록: review가 있으면 review.stageTimings(초안 저장에 포함), 없어도 result.stages로 남긴다
+    const stages = budget.stages.map((s) => ({ ...s }));
+    const rv = r.review ?? null;
+    const review = rv ? { ...rv, ...(stages.length > 0 ? { stageTimings: stages } : {}), ...(timeSkipped.length > 0 ? { skippedStages: [...(rv.skippedStages ?? []), ...timeSkipped] } : {}) } : null;
+    return {
+      ...base,
+      title: '', body: '', sources: [], facts: [], images: [], imageRejections: [],
+      topic, llmCalls: budget.llmCalls, elapsedMs: budget.elapsedMs(),
+      ...r,
+      review,
+      stages,
+    };
+  };
   const discard = (reasons: string[], extra: Partial<WriterRunResult> = {}) => finish({ ...partial, ...extra, status: 'discarded', reasons });
   const checkpoint = () => {
     const reason = budget.check();
@@ -124,15 +151,15 @@ export async function runWriterPipeline(persona: AgentPersona, category: string,
 
     // 1) 주제
     const collect = deps.collect ?? ((c: string) => collectCandidates(c, deps.http));
-    const selection = deps.manual
+    const selection = await stage('주제 선정', async () => deps.manual
       ? await buildManualSelection(category, deps.manual, collect, deps.log)
-      : await steps.pickTopic(category, { collect, client: deps.feed, db: deps.db, now: deps.now, random: deps.random });
+      : await steps.pickTopic(category, { collect, client: deps.feed, db: deps.db, now: deps.now, random: deps.random }));
     checkpoint();
     if (!selection) return discard(['no-topic']);
     topic = { url: selection.topic.url, title: selection.topic.title };
 
     // 2) 원문 + 사실 카드 (robots 필수, 중단 후에는 더 가져오지 않는다)
-    const { bundle, reason } = await steps.buildResearchBundle(selection, {
+    const { bundle, reason } = await stage('원문·사실 카드', () => steps.buildResearchBundle(selection, {
       llm,
       fetchArticle: async (url, hint) => {
         if (budget.check()) return null;
@@ -141,13 +168,13 @@ export async function runWriterPipeline(persona: AgentPersona, category: string,
       },
       timeoutMs,
       log: deps.log,
-    }, deps.manual ? { minSources: 2, topicOptional: true } : {});
+    }, deps.manual ? { minSources: 2, topicOptional: true } : {}));
     checkpoint();
     if (!bundle) return discard([`research-failed: ${reason ?? '알 수 없음'}`]);
     partial = { facts: bundle.facts };
 
     // 3) 작성·검증
-    let written: Awaited<ReturnType<typeof writePost>> & { images?: AttachedImage[]; imageRejections?: ImageRejection[]; imageReport?: ImageReport } = await steps.writePost(bundle, persona, { llm, timeoutMs, log: deps.log, now: deps.now?.(), callsLeft: () => budget.callsLeft() });
+    let written: Awaited<ReturnType<typeof writePost>> & { images?: AttachedImage[]; imageRejections?: ImageRejection[]; imageReport?: ImageReport } = await stage('작성·검증', () => steps.writePost(bundle, persona, { llm, timeoutMs, log: deps.log, now: deps.now?.(), callsLeft: () => budget.callsLeft(), stage }));
     checkpoint();
     partial = { ...partial, title: written.title, body: written.body, sources: written.usedSources, review: written.review };
     if (written.status !== 'passed') return discard(written.reasons.length ? written.reasons : ['review-failed']);
@@ -156,8 +183,9 @@ export async function runWriterPipeline(persona: AgentPersona, category: string,
     {
       const hist = deps.titleHistory ?? deps.recentTexts ?? [];
       if (hist.length > 0 && !budget.check()) {
-        const fixed = await fixRepeatedTitleFrame(written.title, written.body, hist, persona, { llm, timeoutMs, log: deps.log, callsLeft: () => budget.callsLeft() },
-          written.draft ? (t) => steps.reviewTitle(bundle, written.draft!, t, { llm, timeoutMs, log: deps.log, callsLeft: () => budget.callsLeft() }) : undefined);
+        // 선택 단계: 남은 시간이 필수 마무리 예약분보다 적으면 건너뛴다(원래 제목 유지)
+        const fixed = await optionalStage('제목 틀 반복 정리', { title: written.title, record: undefined as TitleFrameRecord | undefined }, () => fixRepeatedTitleFrame(written.title, written.body, hist, persona, { llm, timeoutMs, log: deps.log, callsLeft: () => budget.callsLeft() },
+          written.draft ? (t) => steps.reviewTitle(bundle, written.draft!, t, { llm, timeoutMs, log: deps.log, callsLeft: () => budget.callsLeft() }) : undefined));
         if (fixed.record) {
           written = { ...written, title: fixed.title, ...(written.draft && fixed.record.after ? { draft: { ...written.draft, title: fixed.title } } : {}), review: { ...written.review, titleFrame: fixed.record } };
           partial = { ...partial, title: written.title, review: written.review };
@@ -166,7 +194,8 @@ export async function runWriterPipeline(persona: AgentPersona, category: string,
     }
 
     // 4) 이미지(실패해도 글은 그대로)
-    written = await steps.attachImages(written, bundle, { vision, fetchImpl: deps.imageFetch, downscale: deps.downscale, log: deps.log });
+    // 선택 단계(이미지 없이도 글은 완성): 시간이 부족하면 건너뛰고 본문 그대로 진행
+    written = await optionalStage('이미지', written, () => steps.attachImages(written, bundle, { vision, fetchImpl: deps.imageFetch, downscale: deps.downscale, log: deps.log }));
     checkpoint();
     const images = written.images ?? [];
     const imageRejections = written.imageRejections ?? [];

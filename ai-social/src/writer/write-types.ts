@@ -4,6 +4,7 @@
  */
 import type { ChatMessage, ChatOptions } from '../llm/llm-client.js';
 import { config } from '../config.js';
+import type { StageRunner } from './budget.js';
 import type { FactCard, ResearchBundle, ResearchSource } from './types.js';
 import { polishSentenceText, tidyText } from './quality.js';
 import { SOURCE_KIND_LABEL, detectSourceKind, type SourceKind } from './source-kind.js';
@@ -21,6 +22,8 @@ export interface WriterDeps {
   sourceLimits?: SourceLimits;
   /** 남은 LLM 호출 수(실행 예산이 있을 때만). 선택 단계(절 편집·README 보강)가 예산을 남겨 두고 건너뛰는 데 쓴다. */
   callsLeft?: () => number;
+  /** 단계 실행기(실행 예산이 있을 때만): 단계별 시간·호출 수를 기록하고, optional 단계는 남은 시간이 필수 마무리 예약분보다 적으면 건너뛴다(OptionalSkipped). */
+  stage?: StageRunner;
 }
 
 export interface SourceLimits {

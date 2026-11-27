@@ -4,6 +4,7 @@
  * 검사 실패·호출 예산 부족·응답 오류면 원문 유지(글 폐기 아님). 표식(cardIds·srcIds)은 건드리지 않는다.
  * 제외: 명령 줄(code), 질문, 인용·백틱으로 끝나는 문장.
  */
+import { isRunControl } from './budget.js';
 import { classifyEnding, numberTokens, type EndingClass } from './quality.js';
 import { parseJsonLoose, type Draft, type WriterDeps } from './write-types.js';
 import type { Register } from '../personas/blog-styles.js';
@@ -305,7 +306,7 @@ export async function fixRegister(draft: Draft, register: Register, deps: Writer
       );
       data = parseJsonLoose(raw);
     } catch (err: any) {
-      if (err?.name === 'RunAborted') throw err;
+      if (isRunControl(err)) throw err;
       for (const t of batch) report.kept.push({ text: t.text, reason: `LLM 호출 실패: ${String(err?.message ?? err).slice(0, 60)}` });
       continue;
     }

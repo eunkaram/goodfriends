@@ -39,22 +39,23 @@ export async function writePost(
     status: 'discarded', title: outline?.title ?? '', body: '', usedSources: [], review: EMPTY_REVIEW, reasons: [reason], outline, draft: null,
   });
 
+  const stage = <T>(name: string, fn: () => Promise<T>): Promise<T> => (deps.stage ? deps.stage(name, fn) : fn());
   let outline: Outline;
   try {
-    outline = await generateOutline(bundle, persona, { ...deps, style, frame });
+    outline = await stage('개요', () => generateOutline(bundle, persona, { ...deps, style, frame }));
   } catch (err) {
     if (err instanceof OutlineError) return fail(`outline-failed: ${err.message}`, null);
     throw err;
   }
   let draft;
   try {
-    draft = await composeDraft(bundle, outline, persona, { ...deps, style });
+    draft = await stage('본문 작성', () => composeDraft(bundle, outline, persona, { ...deps, style }));
   } catch (err) {
     if (err instanceof ComposeError) return fail(`compose-failed: ${err.message}`, outline);
     throw err;
   }
 
-  const verified = await verifyDraft(bundle, draft, persona, { ...deps, style: verifyStyle });
+  const verified = await stage('검증', () => verifyDraft(bundle, draft, persona, { ...deps, style: verifyStyle }));
   const cards = buildCardRefs(bundle);
   const { body, usedUrls } = renderBody(verified.draft, cards, undefined, bundle.sources);
   const titleOf = new Map([...bundle.sources.map((x) => [x.url, x.title] as const), ...bundle.facts.map((f) => [f.url, f.sourceTitle] as const)]);

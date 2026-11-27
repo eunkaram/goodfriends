@@ -4,6 +4,7 @@
  */
 import { buildPersonaPromptPrefix } from '../llm/persona-prompt.js';
 import type { AgentPersona } from '../types.js';
+import { isRunControl } from './budget.js';
 import { findRepeatedTitleFrame, titleOfRecent, titleViolations } from './quality.js';
 import { DATA_ONLY_NOTICE, parseJsonLoose, type WriterDeps } from './write-types.js';
 import { isRepeatedTitle } from '../engine/interaction-rules.js';
@@ -67,7 +68,7 @@ JSON으로만 출력: {"title":"새 제목"}`,
       else return { title: next, record: { ...rec, after: next } };
     }
   } catch (err: any) {
-    if (err?.name === 'RunAborted') throw err;
+    if (isRunControl(err)) throw err; // 시간 부족(OptionalSkipped)은 호출부(run.ts optionalStage)가 표준 문구로 기록하고 원래 제목을 유지한다
     rec.note = `제목 재생성 호출 실패(원래 제목 유지): ${String(err?.message ?? err).slice(0, 80)}`;
   }
   return { title, record: rec };

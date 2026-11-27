@@ -15,6 +15,11 @@ export const config = {
   writer: {
     // 글 1편(주제 선정~이미지)의 전체 데드라인(ms). 초과하면 abort하고 discarded('deadline').
     deadlineMs: intEnv('WRITER_DEADLINE_MS', 40 * 60 * 1000, 1000),
+    // 선택 단계(다듬기: voice 중복·절 편집·재진술·편집자·맥락 조각·제목 틀·이미지)가 남겨 둬야 하는 필수 마무리 시간(ms). 남은 시간이 이보다 적으면 선택 단계를 건너뛴다(기록: review.skippedStages).
+    // 근거는 .agents/handoff/ai-social-stage-budget.md(마무리에 필요한 호출 수 × 호출당 시간). 0이면 건너뛰기 없음.
+    reserveMs: intEnv('WRITER_RESERVE_MS', 6 * 60 * 1000, 0),
+    // LLM 호출 1회에 줄 수 있는 최소 타임아웃(ms). 남은 시간이 이보다 짧으면 호출을 보내지 않는다(선택 단계는 건너뛰기, 필수 단계는 즉시 deadline). 0이면 검사 없음.
+    minCallMs: intEnv('WRITER_MIN_CALL_MS', 30 * 1000, 0),
     // 글 1편에서 허용하는 LLM(chat·vision) 호출 수 상한. 상세한 글(사실 카드 추출 청크 8×출처 8, 검수 배치)을 위해 150→250. 초과하면 abort하고 discarded('llm-limit').
     // 호출 수 근거: 원문 기반 검증은 리뷰 라운드가 최대 3번(고쳐 쓰기 2회+재판정)이고 병합·보강 호출이 더해진다 → 250→320.
     maxLlmCalls: intEnv('WRITER_MAX_LLM_CALLS', 320),

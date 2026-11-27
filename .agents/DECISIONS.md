@@ -116,3 +116,6 @@
 - 2026-11-26 ai-social-truncation-retry: 1회차 FAIL — 보통 #1(repairOrphans 재평가 잘림 미흡수→폐기)·#2(선택 단계 재평가 잘림 테스트 무효), 낮음 #3(보강 3단계 분류 근거 없음)·#4(폴백에 키운 max_tokens)·#5(토큰 추정 과소) 함께 2회차.
 - 2026-11-26 ai-social-truncation-retry: 2회차 PASS. 남은 낮음 2(이음 테스트 제목 과장·새 흡수 분기 2곳 테스트 없음) 마지막 3회차로 수정. coder가 handoff를 heredoc으로 추가(코드는 Edit) — 기록.
 - 2026-11-26 ai-social-truncation-retry: 3회차 PASS(한도). 남은 낮음 2(skipOnTruncation 래퍼의 verifyDraft end-to-end 테스트 없음 — 프로브로 동작 확인, 잘림 흡수 시 dedupTrace.merges에 merged 기록 잔존 — 진단 기록만) 수용. 최종 1321 테스트·typecheck 통과.
+- 2026-11-26 ai-social-stage-budget: 1회차 PASS. 남은 낮음 3(내부 catch가 OptionalSkipped 삼켜 skippedStages 미기록·중첩 필수 단계 기록이 skipped로 읽힘·중첩 calls 이중 집계) 2회차로 수정. (세션 재시작으로 coder 중단→같은 에이전트 재개)
+- 2026-11-26 ai-social-stage-budget: 2회차 PASS. 남은 낮음 4(isRunControl 8곳 테스트 없음·title-frame catch가 OptionalSkipped 삼킴·중간 거절 기록 문구·onSkip 없는 경로 구조) 마지막 3회차로 수정.
+- 2026-11-26 ai-social-stage-budget: 3회차 PASS(한도). 남은 낮음 2(소스 가드가 느슨한 비교·rethrow 삭제를 못 잡음 — 동작 테스트 없는 사이트 11곳, cross-repeat 테스트 이름 공백 1자 변경) 수용. coder가 테스트 파일에 heredoc 추가(QA가 온전함 확인) — 기록. 최종 1346 테스트·typecheck 통과.
