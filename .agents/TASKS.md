@@ -57,7 +57,7 @@
 | docs-20261127 | 문서 갱신(START=cff5eb5 이후 ai-social 작성 파이프라인 변경 반영) | 완료 | - | .agents/handoff/docs-20261127.md |
 | ai-social-eval-time | 평가·재평가 호출이 시간을 다 써 다듬기 9단계가 건너뛰어짐(평가 550초/6회·재평가 435·314초·병합 재평가 415초/3회) — 재평가 범위·횟수 축소로 다듬기 시간 확보 (PyRot3KRwb8 후속 2026-11-27) | 완료(3회차) | qa | .agents/qa/ai-social-eval-time-3.md |
 | ai-social-intro-overflow | 소제목 없는 도입 절에 개인 동기("제가 이 자료에 주목한 이유는")·설치 안내가 3문단으로 섞임 — 도입은 짧게, 설치 등 본론은 소제목 절로 (PyRot3KRwb8 후속 2026-11-27) | 완료(3회차, helper QA) | helper | .agents/qa/ai-social-intro-overflow-3.md |
-| ai-social-cheap-polish | 다듬기 단계가 건너뛰어져도 남는 결함을 LLM 없이 정리: 인접 같은 내용 문장(Unified KV Cache 2문장), 절 간 같은 사실 재언급(llama.cpp 2.0.0·기본값 4), 번역투·영문 혼용("플레이트 현상", "MCPs는 permission keys로…"), 1문장 문단 2개로 끝나는 마무리 (PyRot3KRwb8 후속 2026-11-27) | 진행 | qa | |
+| ai-social-cheap-polish | 다듬기 단계가 건너뛰어져도 남는 결함을 LLM 없이 정리: 인접 같은 내용 문장(Unified KV Cache 2문장), 절 간 같은 사실 재언급(llama.cpp 2.0.0·기본값 4), 번역투·영문 혼용("플레이트 현상", "MCPs는 permission keys로…"), 1문장 문단 2개로 끝나는 마무리 (PyRot3KRwb8 후속 2026-11-27) | 완료(4회차, Bryan 승인, helper QA) | helper | .agents/qa/ai-social-cheap-polish-4.md |
 
 ## 작업 상세
 

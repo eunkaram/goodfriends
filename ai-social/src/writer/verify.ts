@@ -20,6 +20,7 @@ import type { TitleFrameRecord } from './title-frame.js';
 import { isRunControl, OptionalSkipped, timeSkipReason, type StageRecord, type StageRunner } from './budget.js';
 import type { ResearchBundle, ResearchSource } from './types.js';
 import { anchorBuildVersion, evidenceSourcesOf } from './build-version.js';
+import { applySwaps, cheapPolish, cheapReportIsEmpty, emptyCheapReport, mergeCheapReports } from './cheap-polish.js';
 import {
   findMarkdownResidue,
   DATA_ONLY_NOTICE,
@@ -5395,6 +5396,7 @@ export async function verifyDraft(
       ...((review.polish?.mergedParagraphs ?? 0) + (r.mergedParagraphs ?? 0) > 0 ? { mergedParagraphs: (review.polish?.mergedParagraphs ?? 0) + (r.mergedParagraphs ?? 0) } : {}),
       ...((review.polish?.attachedContinuations ?? 0) + (r.attachedContinuations ?? 0) > 0 ? { attachedContinuations: (review.polish?.attachedContinuations ?? 0) + (r.attachedContinuations ?? 0) } : {}),
       ...(r.introSplit ?? review.polish?.introSplit ? { introSplit: (r.introSplit ?? review.polish?.introSplit)! } : {}),
+      ...(r.cheap || review.polish?.cheap ? { cheap: mergeCheapReports(review.polish?.cheap, r.cheap ?? emptyCheapReport()) } : {}),
     };
   };
   const ctx: FixCtx = { sources: bundle.sources, limits: deps.sourceLimits };
@@ -5433,6 +5435,14 @@ export async function verifyDraft(
     const polished = polishDraft(d, { bundleOf, mergeShortParagraphs: true, attachContinuations: true, attachEligible, splitIntroOverflow: true });
     mergePolish(polished.report);
     draft = polished.draft;
+    // LLM 없는 싼 결정적 정리(시간이 모자라 다듬기 LLM 단계를 건너뛰어도 돈다): 인접 같은 내용 문장·앞 절 재언급·영문 복수 약어·마지막 절 1문장 문단
+    {
+      const cheap = cheapPolish(draft, { mergeLosses, editorWordsLost, extractTokens });
+      if (!cheapReportIsEmpty(cheap.report)) {
+        review.sentences = applySwaps(review.sentences, cheap.swaps);
+        mergePolish({ removedDuplicates: [], mergedDuplicates: [], tidied: 0, cheap: cheap.report });
+      }
+    }
     // 발행 직전 말투 안전망: 다듬기·병합 뒤에도 음슴체(합니다체 대상)·연결어미 조각 문장이 남지 않게 LLM 없이 한 번 더 교정·삭제
     const sweepReasons = finalRegisterSweep(draft, registerOf, review, { eumseumOnly: !style }); // 문체 프로필이 없으면 평서·해요체는 건드리지 않고 음슴체·조각만 처리
     // 삭제·병합·다듬기로 문단 첫 문장이 된 문장의 이음 접속어 공통 정리(입력 글에서 이미 첫 문장이던 것은 유지)

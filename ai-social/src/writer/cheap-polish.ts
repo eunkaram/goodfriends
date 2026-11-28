@@ -1,0 +1,360 @@
+import type { Draft, DraftSentence } from './write-types.js';
+import { isBlockSentence, startsAsContinuation, startsDangling } from './quality.js';
+
+/**
+ * LLM 없이(시간이 모자라 다듬기 LLM 단계를 건너뛰어도) 도는 싼 결정적 정리(ai-social-cheap-polish).
+ * 최종 다듬기(gated)에서 polishDraft 뒤에 한 번 부른다. 모든 항목이 "정보 손실 없음"을 mergeLosses·내용어 대조로 확인한 때만 바꾸고, 의심스러우면 그대로 둔다.
+ *  (a) 같은 주어·조건("X가 활성화되면")으로 시작하는 인접 두 문장: 한쪽이 다른 쪽에 완전 포함되면 포함된 쪽 삭제, 서로 새 정보가 있으면 한 문장으로 결합(앞 문장 어미를 이음 어미로)
+ *  (b) 앞 절에 모든 수치·고유명·내용어가 이미 있는 재언급 문장 삭제(지시 대상 보호·절이 비지 않게)
+ *  (c) 영문 복수 약어("MCPs"→"MCP")·같은 글에 "권한 키(permission keys)" 병기가 있을 때 한국어 문장 속 "permission keys"→"권한 키"
+ *  (d) 마지막 절이 1문장 문단 둘 이상으로 끝나면 한 문단으로 결합
+ */
+export interface CheapPolishDeps {
+  mergeLosses(originals: string[], merged: string, opts?: { collapse?: boolean }): string[];
+  editorWordsLost(deleted: string, kept: string): string[];
+  extractTokens(sentence: string): unknown[];
+}
+
+export interface CheapPolishReport {
+  /** 인접 같은 내용 문장 정리: merged = 두 문장을 한 문장으로 결합, deleted = 완전 포함된 문장 삭제 */
+  adjacent: { kind: 'merged' | 'deleted'; before: string[]; after?: string }[];
+  /** 앞 절에서 이미 말한 사실만 다시 말해 삭제한 문장 */
+  restated: string[];
+  /** 영문 복수 약어·병기된 한국어 표기로 바꾼 문장 */
+  english: { before: string; after: string }[];
+  /** 마지막 절에서 결합한 1문장 문단 수(줄어든 문단 수) */
+  joinedParagraphs: number;
+}
+
+export function emptyCheapReport(): CheapPolishReport {
+  return { adjacent: [], restated: [], english: [], joinedParagraphs: 0 };
+}
+
+export function cheapReportIsEmpty(r: CheapPolishReport): boolean {
+  return r.adjacent.length === 0 && r.restated.length === 0 && r.english.length === 0 && r.joinedParagraphs === 0;
+}
+
+export function mergeCheapReports(a: CheapPolishReport | undefined, b: CheapPolishReport): CheapPolishReport {
+  if (!a) return b;
+  return {
+    adjacent: [...a.adjacent, ...b.adjacent],
+    restated: [...a.restated, ...b.restated],
+    english: [...a.english, ...b.english],
+    joinedParagraphs: a.joinedParagraphs + b.joinedParagraphs,
+  };
+}
+
+const absorb = (keep: DraftSentence, gone: DraftSentence) => {
+  for (const id of gone.cardIds) if (!keep.cardIds.includes(id)) keep.cardIds.push(id);
+  for (const id of gone.srcIds ?? []) if (!(keep.srcIds ?? []).includes(id)) keep.srcIds = [...(keep.srcIds ?? []), id];
+};
+
+const isProse = (x: DraftSentence) => !x.code && !isBlockSentence(x);
+
+// ── (c) 영문 복수 약어·병기 표기 ────────────────────────────────────
+
+function hasBatchim(ch: string): boolean {
+  const c = ch.charCodeAt(0);
+  return c >= 0xac00 && c <= 0xd7a3 && (c - 0xac00) % 28 !== 0;
+}
+
+function isRieul(ch: string): boolean {
+  return (ch.charCodeAt(0) - 0xac00) % 28 === 8;
+}
+
+/** 한국어 낱말로 바꾼 뒤 이어지는 조사를 받침에 맞춘다(이/가·은/는·을/를·와/과·으로/로). */
+function fixParticle(korean: string, p: string): string {
+  const last = korean[korean.length - 1];
+  const bat = hasBatchim(last);
+  let np = p;
+  if (p === '이' || p === '가') np = bat ? '이' : '가';
+  else if (p === '은' || p === '는') np = bat ? '은' : '는';
+  else if (p === '을' || p === '를') np = bat ? '을' : '를';
+  else if (p === '와' || p === '과') np = bat ? '과' : '와';
+  else np = bat && !isRieul(last) ? '으로' : '로';
+  return korean + np;
+}
+
+/** 연결어미·서술 어미·관형형·조사로 끝나면 명사가 아니다("넣고"·"설정한"·"확인하면"·"서버를"). 한 글자 낱말은 그대로 허용("키"). */
+const NON_NOUN_END_RE = /(?:고|며|면|서|니다|니|다|요|를|을|이|가|에|의|로|도|와|과|만|께|는|은)$/;
+/** 관형형 어미("설정한"·"된"·"할")는 2글자 낱말이면 명사("권한")일 수 있어 3글자 이상일 때만 거른다 */
+const ADNOMINAL_END_RE = /(?:한|된|할|될|던)$/;
+function isNounWord(w: string): boolean {
+  if (w.length === 1) return true;
+  if (NON_NOUN_END_RE.test(w)) return false;
+  return !(w.length >= 3 && ADNOMINAL_END_RE.test(w));
+}
+
+/** 글 전체에서 "한국어 표기(English phrase)" 병기를 모은다(영문 소문자 → 한국어). 영문 낱말 수만큼의 한국어 낱말이 바로 앞에 있을 때만. */
+export function glossMap(texts: string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const t of texts) {
+    for (const m of t.matchAll(/\(([A-Za-z][A-Za-z]*(?: [A-Za-z][A-Za-z]*)*)\)/g)) {
+      const en = m[1];
+      if (/[A-Z]{2,}/.test(en)) continue; // 약어(API 등)는 한국어 풀이 구 전체를 알 수 없어 등록하지 않는다
+      const n = en.split(' ').length;
+      const before = t.slice(0, m.index ?? 0);
+      if (!/[가-힣]$/.test(before)) continue;
+      const words = before.split(' ');
+      const ko = words.slice(-n);
+      // 한국어 쪽이 명사 덩어리일 때만: 낱말마다 순수 한글이고 연결어미·관형형·조사로 끝나지 않아야 한다(애매하면 등록 안 함)
+      if (ko.length < n || !ko.every((w) => /^[가-힣]{2,}$/.test(w) || /^[가-힣]$/.test(w)) || !ko.every(isNounWord)) continue;
+      out.set(en.toLowerCase(), ko.join(' '));
+    }
+  }
+  return out;
+}
+
+/** 문장 하나의 영문 복수 약어·병기 용어를 고친다. 백틱 코드·URL·따옴표 인용은 건드리지 않는다. */
+export function fixEnglishMix(text: string, gloss: Map<string, string>): string {
+  return text
+    .split(/(`[^`]*`|https?:\/\/\S+|'[^']*'|"[^"]*"|“[^”]*”|‘[^’]*’)/)
+    .map((part, i) => {
+      if (i % 2 === 1) return part;
+      let s = part;
+      // 약어 복수형 "MCPs는"·"GPUs를": 대문자 약어(2자 이상) + s + 한국어 조사 → 약어 단수형
+      s = s.replace(/(?<![A-Za-z0-9_./@:-])([A-Z]{2,})s(?=[가-힣])/g, '$1');
+      for (const [en, ko] of gloss) {
+        // 뒤에 한국어 조사가 바로 붙은 경우만(한국어 문장의 주어·목적어). 병기 괄호 안 "(permission keys)"는 뒤가 ")"라 해당 없다
+        const re = new RegExp(`(?<![A-Za-z0-9_./@:(-])${en.split(' ').map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join(' ')}((?:으로|이|가|은|는|을|를|와|과|로)(?![가-힣]))`, 'gi');
+        s = s.replace(re, (_m, particle: string) => fixParticle(ko, particle));
+      }
+      return s;
+    })
+    .join('');
+}
+
+// ── (a) 인접 같은 내용 문장 ────────────────────────────────────────
+
+const FILLER_TOKENS = new Set(['옵션', '기능', '설정', '모드']);
+
+function stripToken(tok: string): string {
+  return tok.length > 1 && /[이가은는도을를]$/.test(tok) ? tok.slice(0, -1) : tok;
+}
+
+/** "X가 활성화되면 …" → { cond: 정규화한 조건절, rest: 조건절 뒤 본문 }. 조건절이 없으면 null. */
+export function splitCondition(text: string): { cond: string; rest: string } | null {
+  const toks = text.trim().split(/\s+/);
+  const at = toks.findIndex((t, i) => i < 8 && /[가-힣]면,?$/.test(t));
+  if (at < 2 || at >= toks.length - 1) return null;
+  const head = toks.slice(0, at + 1).map((t) => t.replace(/,$/, ''));
+  const cond = head
+    .map((t, i) => (i === head.length - 1 ? t : stripToken(t)))
+    .filter((t) => !FILLER_TOKENS.has(t))
+    .join(' ')
+    .toLowerCase();
+  return { cond, rest: toks.slice(at + 1).join(' ') };
+}
+
+/** 앞 문장 끝 "~습니다."를 이음 어미("~으며")로 바꾼다. 바꿀 수 없는 어미면 null. */
+export function toConnective(text: string): string | null {
+  const t = text.trim();
+  let m = /^(.*)(있|없)습니다[.!]?$/.exec(t);
+  if (m) return `${m[1]}${m[2]}으며`;
+  m = /^(.*[가-힣])합니다[.!]?$/.exec(t);
+  if (m) return `${m[1]}하며`;
+  m = /^(.*[가-힣])됩니다[.!]?$/.exec(t);
+  if (m) return `${m[1]}되며`;
+  m = /^(.*[가-힣])입니다[.!]?$/.exec(t);
+  if (m) return `${m[1]}이며`;
+  return null;
+}
+
+const MAX_MERGED_CHARS = 300;
+
+function adjacentRestatements(draft: Draft, deps: CheapPolishDeps, report: CheapPolishReport, swaps: CheapSwap[]): void {
+  for (const sec of draft.sections) {
+    for (const para of sec.paragraphs) {
+      let i = 0;
+      while (i + 1 < para.length) {
+        const a = para[i];
+        const b = para[i + 1];
+        if (!isProse(a) || !isProse(b)) { i++; continue; }
+        const ca = splitCondition(a.text);
+        const cb = splitCondition(b.text);
+        if (!ca || !cb || ca.cond !== cb.cond) { i++; continue; }
+        // 완전 포함: 뒤 문장이 앞 문장에 다 있으면 뒤 삭제, 앞 문장이 뒤 문장에 다 있으면 앞 삭제
+        const lost = (x: string, y: string) => deps.editorWordsLost(x, y).filter((w) => !FILLER_TOKENS.has(w) && !/^않/.test(w)); // 부정 서술("않습니다")은 mergeLosses가 따로 대조한다
+        if (lost(b.text, a.text).length === 0 && deps.mergeLosses([b.text], a.text, { collapse: false }).length === 0) {
+          absorb(a, b);
+          report.adjacent.push({ kind: 'deleted', before: [a.text, b.text] });
+          para.splice(i + 1, 1);
+          continue;
+        }
+        if (lost(a.text, b.text).length === 0 && deps.mergeLosses([a.text], b.text, { collapse: false }).length === 0) {
+          absorb(b, a);
+          report.adjacent.push({ kind: 'deleted', before: [a.text, b.text] });
+          para.splice(i, 1);
+          continue;
+        }
+        // 서로 새 정보가 있으면 한 문장으로 결합(원 문장 단어를 그대로 쓰고 어미만 잇는다)
+        const conn = toConnective(a.text);
+        if (!conn || startsDangling(cb.rest)) { i++; continue; }
+        const merged = `${conn}, ${cb.rest}`;
+        // 뒤 문장의 조건절은 앞 문장과 같다고 확인했으므로(cond 동일) 결합문에서 한 번만 쓴다 — 손실 대조는 조건절을 뗀 뒤 문장으로
+        if (merged.length > MAX_MERGED_CHARS || deps.mergeLosses([a.text, cb.rest], merged, { collapse: false }).length > 0) { i++; continue; }
+        report.adjacent.push({ kind: 'merged', before: [a.text, b.text], after: merged });
+        pushSwap(swaps, a.text, merged);
+        absorb(a, b);
+        a.text = merged;
+        para.splice(i + 1, 1);
+      }
+    }
+  }
+}
+
+// ── (b) 앞 절 사실 재언급 문장 삭제 ─────────────────────────────────
+
+/** 재언급 문장에서 "자료가 그렇게 말한다"는 틀·접속 표현은 새 정보가 아니다 */
+const FRAME_WORDS = new Set(['자료', '언급', '안내', '설명', '소개', '밝히', '말하', '따르면', '블로그', '문서', '공식', '함께', '라고', '관련', '대한', '대해', '기준', '확인']);
+const MIN_FACT_TOKENS = 2;
+const MAX_RESTATED_DELETES = 2;
+
+/** 문장의 2부분 버전("0.4")이 앞 글에 3부분 버전("0.4.0")으로만 있으면 그쪽으로 맞춘다(손실 판정용 사본). */
+export function alignVersions(text: string, prior: string): string {
+  return text.replace(/(?<![\d.])(\d+\.\d+)(?![\d.])/g, (m) => {
+    const esc = m.replace('.', '\\.');
+    if (new RegExp(`(?<![\\d.])${esc}(?![\\d.]|\\.\\d)`).test(prior)) return m; // 그대로 있으면 정렬 불필요
+    // 앞 글에 m.N 꼴이 정확히 하나(유일)일 때만 그 버전으로 맞춘다. 0.4.0·0.4.2처럼 둘 이상이면 어느 릴리스인지 모르므로 맞추지 않는다(손실로 남아 삭제 안 함)
+    const found = new Set([...prior.matchAll(new RegExp(`(?<![\\d.])${esc}\\.\\d+(?![\\d.])`, 'g'))].map((x) => x[0]));
+    return found.size === 1 ? [...found][0] : m;
+  });
+}
+
+/** 문장 x의 내용 낱말(틀 낱말 제외)을 y가 하나라도 공유하나(한글은 앞 2글자 줄기, 영문은 소문자 단어). */
+function sharesContent(x: string, y: string): boolean {
+  const yl = y.toLowerCase();
+  for (const w of x.match(/[A-Za-z][A-Za-z0-9._-]{2,}|[가-힣]{3,}/g) ?? []) {
+    if (/^[A-Za-z]/.test(w)) {
+      if (yl.includes(w.toLowerCase())) return true;
+      continue;
+    }
+    const stem = w.slice(0, 2);
+    if ([...FRAME_WORDS].some((f) => f.startsWith(stem))) continue;
+    if (yl.includes(stem)) return true;
+  }
+  return false;
+}
+
+function restatedSentences(draft: Draft, deps: CheapPolishDeps, report: CheapPolishReport): void {
+  let deleted = 0;
+  for (let s = 1; s < draft.sections.length && deleted < MAX_RESTATED_DELETES; s++) {
+    const sec = draft.sections[s];
+    const prior = draft.sections
+      .slice(0, s)
+      .flatMap((x) => x.paragraphs.flat())
+      .filter((x) => !x.code)
+      .map((x) => x.text)
+      .join(' ');
+    if (!prior) continue;
+    let justDeleted = false; // 바로 앞 문장을 지웠으면 이 문장은 건너뛴다(연속 삭제 금지)
+    for (let p = 0; p < sec.paragraphs.length && deleted < MAX_RESTATED_DELETES; p++) {
+      const para = sec.paragraphs[p];
+      for (let q = 0; q < para.length && deleted < MAX_RESTATED_DELETES; q++) {
+        const x = para[q];
+        if (justDeleted) { justDeleted = false; continue; }
+        if (!isProse(x)) continue;
+        if (deps.extractTokens(x.text).length < MIN_FACT_TOKENS) continue;
+        const flat = sec.paragraphs.flat();
+        const at = flat.indexOf(x);
+        if (flat.filter((y) => !y.code).length < 2) continue; // 절이 비지 않게
+        // 지시 대상 보호: 이 문장 뒤 같은 절에서 지시어·이어짐으로 시작하는 첫 문장이 바로 다음 prose이거나 이 문장과 내용어를 공유하면 유지
+        const later = flat.slice(at + 1).filter(isProse);
+        const pointer = later.find((y) => startsDangling(y.text) || startsAsContinuation(y.text));
+        if (pointer && (pointer === later[0] || sharesContent(x.text, pointer.text))) continue;
+        const aligned = alignVersions(x.text, prior);
+        if (deps.mergeLosses([aligned], prior, { collapse: false }).length > 0) continue;
+        if (deps.editorWordsLost(aligned, prior).filter((w) => !FRAME_WORDS.has(w)).length > 0) continue;
+        // 수치(버전·숫자)는 mergeLosses와 별개로 한 번 더 대조: 값이 앞 글에 그대로 있거나(정렬 대상이면 유일한 정렬 값이) 있어야 한다
+        const priorNorm = prior.normalize('NFKC');
+        const numInPrior = (v: string) => new RegExp(`(?<![\\d.])${v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\d]|\\.\\d)`).test(priorNorm);
+        if ((deps.extractTokens(x.text) as { kind: string; value: string }[]).some((t) => (t.kind === 'version' || t.kind === 'number') && !numInPrior(t.value) && !numInPrior(alignVersions(t.value, prior)))) continue;
+        // 근거 표식은 앞 문장(없으면 뒤 문장, 없으면 절 첫 문장)이 이어받는다. 문장(prose)만, 코드 줄은 제외
+        // 삭제 문장의 바로 다음 prose가 내용어·수치를 공유하면 그 문장이 이 문장을 받아 이어 가는 것이므로 유지
+        if (later[0] && sharesContent(x.text, later[0].text)) continue;
+        const proses = flat.filter((y) => y !== x && isProse(y));
+        const before = flat.slice(0, at).filter((y) => isProse(y));
+        // 근거 승계: 삭제 문장과 내용어를 공유하는 이웃 prose 우선(앞, 뒤, 그 밖). 없으면 조건절·질문이 아닌 앞/뒤 이웃. 마땅한 대상이 없으면 삭제하지 않는다
+        const okHeir = (y: DraftSentence) => !/[?？]\s*$/.test(y.text.trim()) && !/면[,，]?\s*[.!]?\s*$/.test(y.text.trim());
+        const heir =
+          [before.at(-1), later[0], ...proses].find((y): y is DraftSentence => !!y && sharesContent(x.text, y.text)) ??
+          [before.at(-1), later[0]].find((y): y is DraftSentence => !!y && okHeir(y));
+        if (!heir) continue;
+        absorb(heir, x);
+        report.restated.push(x.text);
+        para.splice(q, 1);
+        q--;
+        deleted++;
+        justDeleted = true;
+        if (para.length === 0) {
+          sec.paragraphs.splice(p, 1);
+          p--;
+          break;
+        }
+      }
+    }
+  }
+}
+
+// ── (d) 마지막 절의 1문장 문단 연속 ────────────────────────────────
+
+const MAX_JOINED_SENTENCES = 4;
+
+function joinTrailingSingles(draft: Draft, report: CheapPolishReport): void {
+  const sec = draft.sections.at(-1);
+  if (!sec) return;
+  const ps = sec.paragraphs;
+  let start = ps.length;
+  while (start > 0 && ps[start - 1].length === 1 && isProse(ps[start - 1][0])) start--;
+  const run = ps.length - start;
+  if (run < 2) return;
+  const take = Math.min(run, MAX_JOINED_SENTENCES);
+  const from = ps.length - take;
+  const joined = ps.slice(from).flat();
+  sec.paragraphs = [...ps.slice(0, from), joined];
+  report.joinedParagraphs += take - 1;
+}
+
+/** 바뀐 문장 한 건(원문 → 새 문장). 같은 문장이 여러 곳에 있어도 문장마다 한 건씩 쌓인다. */
+export interface CheapSwap { before: string; after: string }
+
+/** 교정 한 건을 기록한다. 같은 문장이 이미 한 번 고쳐진 결과(after)를 다시 고치는 연쇄면 새 건을 만들지 않고 그 건의 최종 문장만 바꿔(원문→최종 한 건) 사본마다 한 건씩 유지한다. */
+export function pushSwap(swaps: CheapSwap[], before: string, after: string): void {
+  const prev = swaps.find((s) => s.after === before);
+  if (prev) prev.after = after;
+  else swaps.push({ before, after });
+}
+
+/** swaps를 순서대로 review.sentences에 적용한다(건마다 아직 안 바뀐 첫 일치 항목 하나만 바꿔, 같은 문장이 반복돼도 건수만큼 이관된다). */
+export function applySwaps<T extends { sentence: string }>(reviewed: T[], swaps: CheapSwap[]): T[] {
+  const out = reviewed.slice();
+  for (const sw of swaps) {
+    const i = out.findIndex((r) => r.sentence === sw.before);
+    if (i >= 0) out[i] = { ...out[i], sentence: sw.after };
+  }
+  return out;
+}
+
+/** 싼 결정적 정리를 적용한다(제자리 수정). 바뀐 문장은 swaps로 돌려준다(review.sentences 판정 이관용, 적용은 applySwaps). */
+export function cheapPolish(draft: Draft, deps: CheapPolishDeps): { report: CheapPolishReport; swaps: CheapSwap[] } {
+  const report = emptyCheapReport();
+  const swaps: CheapSwap[] = [];
+  // (c) 영문 복수 약어·병기 용어
+  const gloss = glossMap(draft.sections.flatMap((sec) => sec.paragraphs.flat()).filter((x) => !x.code).map((x) => x.text));
+  for (const sec of draft.sections) {
+    for (const x of sec.paragraphs.flat()) {
+      if (!isProse(x)) continue;
+      const fixed = fixEnglishMix(x.text, gloss);
+      if (fixed !== x.text) {
+        report.english.push({ before: x.text, after: fixed });
+        pushSwap(swaps, x.text, fixed);
+        x.text = fixed;
+      }
+    }
+  }
+  adjacentRestatements(draft, deps, report, swaps);
+  restatedSentences(draft, deps, report);
+  joinTrailingSingles(draft, report);
+  draft.sections = draft.sections.map((sec) => ({ ...sec, paragraphs: sec.paragraphs.filter((p) => p.length > 0) })).filter((sec) => sec.paragraphs.length > 0);
+  return { report, swaps };
+}

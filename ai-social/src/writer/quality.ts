@@ -3,6 +3,7 @@
  * 근접 중복 문장 제거, 출처 도메인 수 계산. 새 사실을 만들지 않고 "없애거나 다듬기만" 한다.
  */
 import type { Draft, DraftSentence } from './write-types.js';
+import type { CheapPolishReport } from './cheap-polish.js';
 
 // ── 제목·소제목 형식 ────────────────────────────────────────────────
 
@@ -75,6 +76,9 @@ export const TERM_FIXES: [RegExp, string][] = [
   [/파라메터/g, '파라미터'],
   [/레퍼지토리|레포지터리/g, '리포지토리'],
   [/어플리케이션/g, '애플리케이션'],
+  // plateau의 오역("플레이트 현상" → 정체 현상). 앞에 "정체되는/정체하는"이 이미 있으면 "정체되는 현상"으로(같은 말 반복 방지)
+  [/(정체(?:되|하)[가-힣]*\s)플(?:레이트|래토)\s?현상/g, '$1현상'],
+  [/플(?:레이트|래토)\s?현상/g, '정체 현상'],
 ];
 /** 교정표를 적용한다. 백틱 코드·URL은 건드리지 않는다. */
 export function fixTerms(text: string): string {
@@ -669,6 +673,8 @@ export interface PolishReport {
   attachedContinuations?: number;
   /** 도입이 길어 소제목 절로 나눈 기록 */
   introSplit?: IntroSplitReport;
+  /** LLM 없는 싼 결정적 정리 기록(ai-social-cheap-polish): 인접 같은 내용 문장·앞 절 재언급·영문 복수 약어·마지막 절 1문장 문단 결합 */
+  cheap?: CheapPolishReport;
 }
 
 export interface PolishOptions {
