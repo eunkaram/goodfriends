@@ -1,5 +1,5 @@
 import type { Draft, DraftSentence } from './write-types.js';
-import { isBlockSentence, startsAsContinuation, startsDangling } from './quality.js';
+import { isBlockSentence, startsAsContinuation, startsDangling, STEP_PREFIX_RE, defaultHeadingFor } from './quality.js';
 
 /**
  * LLM 없이(시간이 모자라 다듬기 LLM 단계를 건너뛰어도) 도는 싼 결정적 정리(ai-social-cheap-polish).
@@ -8,6 +8,7 @@ import { isBlockSentence, startsAsContinuation, startsDangling } from './quality
  *  (b) 앞 절에 모든 수치·고유명·내용어가 이미 있는 재언급 문장 삭제(지시 대상 보호·절이 비지 않게)
  *  (c) 영문 복수 약어("MCPs"→"MCP")·같은 글에 "권한 키(permission keys)" 병기가 있을 때 한국어 문장 속 "permission keys"→"권한 키"
  *  (d) 마지막 절이 1문장 문단 둘 이상으로 끝나면 한 문단으로 결합
+ *  (e) 소제목 정합(ai-social-heading-fit): 소제목의 영문·코드 식별자가 그 절 본문에 전혀 없으면 제거, "N단계:" 접두가 일부 절에만 있거나 1..N 연속·인접이 아니면 제거
  */
 export interface CheapPolishDeps {
   mergeLosses(originals: string[], merged: string, opts?: { collapse?: boolean }): string[];
@@ -24,6 +25,8 @@ export interface CheapPolishReport {
   english: { before: string; after: string }[];
   /** 마지막 절에서 결합한 1문장 문단 수(줄어든 문단 수) */
   joinedParagraphs: number;
+  /** 본문과 맞지 않아 고친 소제목(식별자 제거·단계 접두 제거) */
+  headings?: { before: string; after: string; reason: 'identifier' | 'step-prefix' }[];
 }
 
 export function emptyCheapReport(): CheapPolishReport {
@@ -31,7 +34,7 @@ export function emptyCheapReport(): CheapPolishReport {
 }
 
 export function cheapReportIsEmpty(r: CheapPolishReport): boolean {
-  return r.adjacent.length === 0 && r.restated.length === 0 && r.english.length === 0 && r.joinedParagraphs === 0;
+  return r.adjacent.length === 0 && r.restated.length === 0 && r.english.length === 0 && r.joinedParagraphs === 0 && (r.headings?.length ?? 0) === 0;
 }
 
 export function mergeCheapReports(a: CheapPolishReport | undefined, b: CheapPolishReport): CheapPolishReport {
@@ -41,6 +44,7 @@ export function mergeCheapReports(a: CheapPolishReport | undefined, b: CheapPoli
     restated: [...a.restated, ...b.restated],
     english: [...a.english, ...b.english],
     joinedParagraphs: a.joinedParagraphs + b.joinedParagraphs,
+    ...(a.headings || b.headings ? { headings: [...(a.headings ?? []), ...(b.headings ?? [])] } : {}),
   };
 }
 
@@ -315,6 +319,114 @@ function joinTrailingSingles(draft: Draft, report: CheapPolishReport): void {
   report.joinedParagraphs += take - 1;
 }
 
+// ── (e) 소제목 정합 ────────────────────────────────────────────────
+
+const normId = (t: string) => t.toLowerCase().replace(/[\s_\-./`]/g, '');
+/** 영문·코드 낱말 묶음(공백 하나로 이어진 라틴 낱말·`백틱`). 숫자만인 묶음은 식별자가 아니다. */
+const LATIN_PHRASE_RE = /`[^`]+`|\/?[A-Za-z0-9][A-Za-z0-9_.\-/]*(?: \/?[A-Za-z0-9][A-Za-z0-9_.\-/]*)*/g;
+const PARTICLE_RE = /^(?:과|와|을|를|은|는|이|가|의|로|으로|에서|에|도|만|및)(?=\s|$|[,)/:])/;
+
+/** 소제목에서 본문에 없는 영문·코드 식별자를 뗀다(본문 낱말이 하나라도 겹치면 유지). 바뀌지 않으면 null, 한국어가 2자도 안 남으면 빈 문자열. */
+export function headingWithoutMissingIdentifiers(heading: string, bodyText: string): string | null {
+  const body = normId(bodyText);
+  let out = '';
+  let last = 0;
+  let removed = false;
+  for (const m of heading.matchAll(LATIN_PHRASE_RE)) {
+    const phrase = m[0];
+    if (!/[A-Za-z]/.test(phrase)) continue;
+    const words = phrase.replace(/`/g, '').split(' ').map(normId).filter((w) => w.length > 0);
+    if (words.length === 0) continue;
+    const present = body.includes(normId(phrase)) || words.some((w) => body.includes(w));
+    if (present) continue;
+    removed = true;
+    const start = m.index ?? 0;
+    let end = start + phrase.length;
+    const particle = heading.slice(end).match(PARTICLE_RE);
+    if (particle) end += particle[0].length;
+    out += heading.slice(last, start);
+    last = end;
+  }
+  if (!removed) return null;
+  const tailRemoved = /^[\s,/:：)\]]*$/.test(heading.slice(last));
+  out += heading.slice(last);
+  // 식별자를 떼어 고립된 접속어·조사("및"·"과"·"와"·"의")만 지운다: 앞이 시작·공백·구분자이고 뒤가 끝·공백·구분자일 때만(한국어 낱말 끝 음절은 건드리지 않는다)
+  const CONJ = '(?:및|그리고|과|와|의)';
+  out = out.replace(/\(\s*\)|\[\s*\]/g, '');
+  for (let prev = ''; prev !== out; ) {
+    prev = out;
+    out = out
+      .replace(/\s*[,/]\s*(?=[,/]|$)/g, '')
+      .replace(new RegExp(`^[\\s,/:：]*${CONJ}(?=[\\s,/:：]|$)[\\s,/:：]*`), '')
+      .replace(new RegExp(`(?:^|[\\s,/:：])${CONJ}[\\s,/:：]*$`), '')
+      .replace(/^[\s,/:：]+/, '')
+      .replace(/[\s,/:：]+$/, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+  }
+  // 제거 구간이 소제목 끝이었고 그 앞 낱말 끝에 붙은 과·와가 꼬리가 됐으면 그 조사만 뗀다("캐시 동작과 n_parallel"→"캐시 동작").
+  // 낱말 끝 음절과 구분하려면 어간이 2자 이상이고 받침 규칙(과=받침 뒤, 와=받침 없음 뒤)에 맞으며 조사 포함 낱말이 본문에 없어야 한다("연구결과"·"결과"는 유지).
+  // 라틴 낱말 뒤 과·와는 항상 조사라 뗀다("llmster와 n_parallel"→"llmster"). 한국어 어간은 2자 이상·받침 규칙 일치·조사 포함 낱말이 본문에 없을 때만 뗀다(연구결과 같은 낱말 보호).
+  if (tailRemoved) {
+    const lat = out.match(/^(.*[A-Za-z0-9])(과|와)$/);
+    if (lat) out = lat[1].trim();
+    else {
+      const m = out.match(/^(.*?)([가-힣]{2,})(과|와)$/);
+      if (m) {
+        const stem = m[2];
+        const batchim = hasBatchim(stem[stem.length - 1]);
+        if ((m[3] === '과') === batchim && !body.includes(normId(stem + m[3]))) out = (m[1] + stem).trim();
+      }
+    }
+  }
+  const hangul = out.match(/[가-힣]/g)?.length ?? 0;
+  const latin = out.match(/[A-Za-z0-9]/g)?.length ?? 0;
+  return hangul >= 2 || latin >= 2 ? out : '';
+}
+
+const JUDGEMENT_ROLES = ['tradeoff', 'opinion', 'intro'];
+
+function fitHeadings(draft: Draft, report: CheapPolishReport): void {
+  const rec = (before: string, after: string, reason: 'identifier' | 'step-prefix') => {
+    (report.headings ??= []).push({ before, after, reason });
+  };
+  const taken = () => draft.sections.map((sec) => sec.heading ?? '');
+  const bodyOf = (sec: Draft['sections'][number]) => sec.paragraphs.flat().map((x) => x.text).join(' ').replace(/\[(?:F|S)\d+\]/gi, ' ');
+  const fallback = (sec: Draft['sections'][number]) => defaultHeadingFor(sec.role, taken(), sec.paragraphs.flat().find((x) => !x.code)?.text);
+  // (2) 단계 접두: 번호 매긴 절이 1..K 연속·인접이고 앞뒤 절이 도입·판단 절뿐인 진짜 절차 글만 유지
+  const headed = draft.sections.map((sec, i) => ({ sec, i })).filter(({ sec }) => !!sec.heading);
+  const numbered = headed.filter(({ sec }) => STEP_PREFIX_RE.test(sec.heading!));
+  if (numbered.length > 0) {
+    const nums = numbered.map(({ sec }) => Number(sec.heading!.match(STEP_PREFIX_RE)![0].match(/\d+/)![0]));
+    const consecutive = numbered.length >= 2 && nums.every((n, k) => n === k + 1);
+    const first = numbered[0].i;
+    const lastIdx = numbered[numbered.length - 1].i;
+    const others = headed.filter(({ sec }) => !STEP_PREFIX_RE.test(sec.heading!));
+    const othersOk = others.every(({ sec, i }) => {
+      if (i > first && i < lastIdx) return false; // 단계 사이에 끼어든 비단계 절
+      if (sec.role) return JUDGEMENT_ROLES.includes(sec.role);
+      return i > lastIdx; // 역할이 없으면 단계 뒤 마무리 절은 종류를 묻지 않는다(앞쪽 본론 비단계 절은 접두 제거)
+    });
+    if (!(consecutive && othersOk)) {
+      for (const { sec } of numbered) {
+        const before = sec.heading!;
+        const rest = before.replace(STEP_PREFIX_RE, '').trim();
+        sec.heading = rest || fallback(sec);
+        rec(before, sec.heading, 'step-prefix');
+      }
+    }
+  }
+  // (1) 영문·코드 식별자: 그 절 본문에 하나도 없으면 제거
+  for (const sec of draft.sections) {
+    if (!sec.heading) continue;
+    const fixed = headingWithoutMissingIdentifiers(sec.heading, bodyOf(sec));
+    if (fixed === null) continue;
+    const before = sec.heading;
+    sec.heading = fixed || fallback(sec);
+    rec(before, sec.heading, 'identifier');
+  }
+}
+
 /** 바뀐 문장 한 건(원문 → 새 문장). 같은 문장이 여러 곳에 있어도 문장마다 한 건씩 쌓인다. */
 export interface CheapSwap { before: string; after: string }
 
@@ -355,6 +467,7 @@ export function cheapPolish(draft: Draft, deps: CheapPolishDeps): { report: Chea
   adjacentRestatements(draft, deps, report, swaps);
   restatedSentences(draft, deps, report);
   joinTrailingSingles(draft, report);
+  fitHeadings(draft, report);
   draft.sections = draft.sections.map((sec) => ({ ...sec, paragraphs: sec.paragraphs.filter((p) => p.length > 0) })).filter((sec) => sec.paragraphs.length > 0);
   return { report, swaps };
 }

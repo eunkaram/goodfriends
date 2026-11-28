@@ -59,6 +59,9 @@
 | ai-social-intro-overflow | 소제목 없는 도입 절에 개인 동기("제가 이 자료에 주목한 이유는")·설치 안내가 3문단으로 섞임 — 도입은 짧게, 설치 등 본론은 소제목 절로 (PyRot3KRwb8 후속 2026-11-27) | 완료(3회차, helper QA) | helper | .agents/qa/ai-social-intro-overflow-3.md |
 | ai-social-cheap-polish | 다듬기 단계가 건너뛰어져도 남는 결함을 LLM 없이 정리: 인접 같은 내용 문장(Unified KV Cache 2문장), 절 간 같은 사실 재언급(llama.cpp 2.0.0·기본값 4), 번역투·영문 혼용("플레이트 현상", "MCPs는 permission keys로…"), 1문장 문단 2개로 끝나는 마무리 (PyRot3KRwb8 후속 2026-11-27) | 완료(4회차, Bryan 승인, helper QA) | helper | .agents/qa/ai-social-cheap-polish-4.md |
 | docs-20261127-2 | 문서 갱신(START=11c778f 이후 eval-time·intro-overflow·cheap-polish 반영) | 완료 | - | .agents/handoff/docs-20261127-2.md |
+| ai-social-heading-fit | 소제목이 본문에 없는 식별자를 내세움("병렬 요청 제어: n_parallel과 Unified KV Cache" — 본문엔 Max Concurrent Predictions만), 절차 글이 아닌데 일부 소제목에만 "1단계:/2단계:" (Ce1tYmMyy_Y 후속 2026-11-27) | 완료(4회차, Bryan 승인, helper QA) | helper | .agents/qa/ai-social-heading-fit-4.md |
+| ai-social-sentence-boundary | 마침표 누락으로 두 문장이 붙음("…다운로드할 수 있게 해줍니다 /model, /download…") — 결정적 문장 경계 보정 (Ce1tYmMyy_Y 후속 2026-11-27) | 진행 중(1회차) | helper | - |
+| ai-social-attribution-hedge | 출처 서술에 추측 어미가 섞인 문장("자료에서는 … 지원하게 된 것이 주요 변화로 보입니다") (Ce1tYmMyy_Y 후속 2026-11-27) | 승인 | helper | - |
 
 ## 작업 상세
 
@@ -281,3 +284,18 @@
 - 배경: 같은 초안, 다듬기 단계 건너뜀으로 남은 결함. (a) "Unified KV Cache 옵션이 활성화되면 사전 할당된 자원을 요청별로 하드 분할하지 않고 유연하게 분배할 수 있습니다. Unified KV Cache가 활성화되면 요청별 리소스 할당이 고정되지 않아 추가 메모리 오버헤드 없이 병렬 처리가 가능합니다." 인접 반복. (b) 성능 절 "자료에서는 LM Studio 0.4와 함께 llama.cpp 엔진이 2.0.0 버전으로 업그레이드되며, 기본 Max Concurrent Predictions 값은 4라고 언급합니다." — 앞 절에서 이미 말한 두 사실 재언급. (c) "플레이트 현상"(plateau 오역 → 정체 현상), "MCPs는 permission keys로 접근이 제한됩니다."(영문 낱말 그대로). (d) 마지막 절이 1문장 문단 2개로 끝남.
 - 요구: (1) 시간이 없을 때도 도는 결정적(LLM 없음) 또는 저비용 정리: 같은 주어로 시작하는 인접 문장의 같은 내용 병합·삭제 후보(기존 근접 중복 경로 재사용, 정보 손실 금지), 앞 절 사실을 다시 말할 뿐 새 정보 없는 문장 삭제(모든 수치·고유명이 앞에 이미 있음), 번역투 표(plateau→정체, 플레이트 현상 등)·영문 일반명사 복수형(MCPs·permission keys가 한국어 문장 주어/목적어로 쓰인 경우) soft 위반·결정적 치환. (2) 1문장 문단이 연속하면 같은 절 안 앞 문단과 결합(기존 attach 경로). (3) 회귀·오탐 방지 테스트.
 - 완료: 실측 (a)~(d)가 정리되거나 위반으로 잡혀 처리됨, 정상 문장 오삭제 없음. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-heading-fit
+- 배경: Ce1tYmMyy_Y(draft-1795825550875-6t3sqa, gf-local, LM Studio 0.4). 초안 사본 `/private/tmp/claude-503/-Users-server-src-goodfriends/4a16ebf1-c468-4dde-ae1a-5c797535edd4/scratchpad/draft-lms9.json`(review 포함, API로 읽지 말 것). (a) 소제목 "병렬 요청 제어: n_parallel과 Unified KV Cache" — 절 본문에 n_parallel이 없음(Max Concurrent Predictions·Unified KV Cache만). (b) 소제목 5개 중 "1단계: llmster 설치 및 데몬 실행"·"2단계: 상태 유지 API와 터미널 채팅" 2개만 단계 번호 — 절차 글 아님.
+- 요구: (1) 원인(개요·소제목 생성·절 적합성 단계가 왜 못 잡았나). (2) 소제목의 영문·코드 식별자(밑줄·백틱·영문 고유명)가 그 절 본문에 없으면 결정적으로 제거(남은 소제목이 자연스럽게, 비면 기본 소제목) 또는 본문에 있는 식별자로 교체. (3) "N단계:" 접두어가 일부 소제목에만 있거나 번호가 1부터 연속이 아니면 접두어 제거. 모든 본론 절이 1..N 연속 단계인 절차 글은 유지. (4) review에 기록, 회귀·오탐 방지 테스트(본문에 있는 식별자 유지, 정상 단계 글 유지).
+- 완료: 실측 두 소제목이 정리됨, 정상 소제목 불변. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-sentence-boundary
+- 배경: 같은 초안. "lms chat 명령어는 … 새 모델을 다운로드할 수 있게 해줍니다 /model, /download, /system-prompt, /help, /exit 같은 슬래시 커맨드를 지원하여 …" — 종결 어미 뒤 마침표 누락으로 두 문장이 한 문장으로 붙음.
+- 요구: (1) 원인(작성·병합·다듬기 어느 단계에서 마침표가 빠졌나). (2) 문장 중간에 합니다체 종결형(…니다·…습니다) 뒤에 공백+다음 낱말이 오면(인용·코드·괄호 안 제외) 결정적으로 마침표를 넣어 분리. 연결형(…니다만 등)·인용 오탐 방지. (3) 분리 뒤 문장 단위 검증·근거 대조가 맞게 동작하는지 확인. (4) 회귀·오탐 방지 테스트.
+- 완료: 실측 문장이 "…해줍니다. /model, …"로 분리, 정상 문장 불변. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-attribution-hedge
+- 배경: 같은 초안. "자료에서는 … 연속 배치 구현을 채택하여 동일한 모델에 대한 동시 추론 요청을 지원하게 된 것이 주요 변화로 보입니다." — "자료에서는" 출처 서술과 추측 어미 "~로 보입니다"가 섞여 주술이 어긋남. ("Google Colabs"는 초안 원문에도 같은 표기라 대상 아님.)
+- 요구: (1) 원인 확인. (2) "자료에서는/문서에서는/블로그에서는 …" 출처 주어 문장이 "~로 보입니다/~것 같습니다" 추측으로 끝나면 soft 위반 또는 결정적 보정(예: "자료에 따르면 … 지원하게 된 것이 주요 변화입니다", 의미 보존, 근거 확인된 문장에 한함). (3) 회귀·오탐 방지 테스트(출처 주어 없는 필자 추측 문장은 유지).
+- 완료: 실측 문장이 정리되거나 위반으로 잡혀 처리됨, 정상 문장 불변. `npm test`·`npm run typecheck` 통과.

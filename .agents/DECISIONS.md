@@ -157,3 +157,10 @@
 - 2026-11-27 ai-social-cheap-polish: helper QA 1회차 PASS(보통 #1 alignVersions 다른 릴리스 흡수 — coder 재현: 정렬 부분 사실, CUDA 12.4 삭제는 미재현) → 2회차, 2회차 PASS(낮음 3) → 3회차, 3회차 PASS지만 보통 #11(glossMap이 괄호 앞 조각을 번역어로 등록해 다른 문장 훼손). 한도 도달 → Bryan 승인 4회차(#11만). coder 빈 heredoc 1회(파일 불변) 기록.
 - 2026-11-27 ai-social-cheap-polish: 4회차 PASS(helper). 남은 낮음(2글자 관형형·좌측 경계 미확인 gloss 부분 등록, 같은 중간 문장 수렴 시 swap 합성 누락, 무관한 2부분 숫자 정렬) 수용 — 실측 lms7·lms8 미발생. 최종 1728 테스트·typecheck 통과.
 - 2026-11-27 docs-20261127-2: 범위 START=11c778f..HEAD. ai-social/README.md만(리뷰어 판정 캐시·도입 넘침 분리·LLM 없는 최종 정리 동작, 알려진 한계). 버전 정렬 한계 문장은 QA 재현과 대조해 정정. QA 생략(문서만).
+- 2026-11-27 START=16e805f (Ce1tYmMyy_Y 후속 heading-fit·sentence-boundary·attribution-hedge, Bryan 승인, QA 최대 3회, helper QA)
+- 2026-11-27 ai-social-heading-fit: 1회차 coder가 cheap-polish.ts 첫 편집을 python heredoc으로 함(규칙 위반, handoff 기록) — QA에서 파일 무결성 확인 요청.
+- 2026-11-27 ai-social-heading-fit: 1회차 FAIL(helper) — 높음 #1(소제목 없는 도입 절차 글 접두 오제거), 보통 #2~#5, 오케스트레이터 추가 #11(끝 정리 정규식이 '결과'→'결' 등 한국어 낱말 끝 과·와·의를 자름, tsx 재현). #6 README는 5장 문서 갱신에서 처리. 2회차.
+- 2026-11-27 ai-social-heading-fit: 2회차 coder가 저장소 안 임시 probe 테스트 생성·삭제, 임시 파일에 sed -i 1회(소스 아님) 기록. #1 재현 안 됨(회귀 테스트 고정), #2·#9 부분 반박.
+- 2026-11-27 ai-social-heading-fit: 2회차 FAIL(helper) — 보통 #1(제거 식별자 앞에 붙은 과·와 잔존 '캐시 동작과'), #2(남은 소제목이 영문뿐이면 한국어 2자 미만이라 기본 소제목으로 대체), #3(code 줄 본문 대조)·#4(llama.cpp 본문 부재 주장 — 실측 본문 '이 병렬 처리의 핵심은 llama.cpp 엔진의…'에 있어 오케스트레이터는 사실 아님으로 봄, coder 확인), 낮음 #5~#8. 3회차(마지막).
+- 2026-11-27 ai-social-heading-fit: 3회차 PASS(helper)지만 보통 4(#1 앞 낱말 본문 있는데 'llmster와' 꼬리 조사 잔존 — 오케스트레이터 판단: 조사를 떼야 하는 경우, #2 접두 앞 낱말, #3 판단형 아닌 마무리 절로 절차 글 접두 제거, #4 테스트 문장 실측과 다름). 한도 도달 → Bryan 승인 4회차(#1·#3만), #2·#4는 알려진 한계.
+- 2026-11-27 ai-social-heading-fit: 4회차 PASS(helper). 남은 낮음 2(꼬리 조사 규칙이 뒤에 라틴 묶음 남으면 미적용, 역할 없는 단계 뒤 절은 인접 검사 없음)와 3회차 #2(접두 앞 낱말)·#4(테스트 문장 실측과 다름) 수용. 최종 1748 테스트·typecheck 통과.
