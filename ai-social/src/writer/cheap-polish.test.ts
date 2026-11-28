@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { alignVersions, applySwaps, cheapPolish, fixEnglishMix, pushSwap, glossMap, splitCondition, toConnective, type CheapPolishDeps } from './cheap-polish.js';
+import { alignVersions, applySwaps, cheapPolish, cheapReportIsEmpty, mergeCheapReports, maskProtected, splitRunOnSentence, fixEnglishMix, pushSwap, glossMap, splitCondition, toConnective, type CheapPolishDeps } from './cheap-polish.js';
 import { editorWordsLost, extractTokens, mergeLosses } from './verify.js';
 import { fixTerms } from './quality.js';
 import type { Draft, DraftSentence } from './write-types.js';
@@ -343,5 +343,97 @@ describe('cheapPolish 회차 2 보강', () => {
     expect(out[0].sentence).not.toBe(A);
     expect(out[1].sentence).not.toBe(A);
     expect(out[2].sentence).toBe('다른');
+  });
+});
+
+describe('cheapPolish (f) 문장 경계 보정(마침표 누락)', () => {
+  const RUN =
+    'lms chat 명령어는 터미널에서 대화형 세션을 열어 모델과 대화하고 새 모델을 다운로드할 수 있게 해줍니다 /model, /download, /system-prompt, /help, /exit 같은 슬래시 커맨드를 지원하여 GUI 없이도 모델 변경이나 다운로드 같은 작업을 수행할 수 있습니다';
+  it('실측: "…해줍니다 /model, …"를 두 문장으로 나누고 근거·review 판정을 둘 다 이관', () => {
+    const d = draftOf([[S(RUN, ['F7', 'F15'])]]);
+    const { report, swaps } = cheapPolish(d, deps);
+    const para = d.sections[0].paragraphs[0];
+    expect(para.map((x) => x.text)).toEqual([
+      'lms chat 명령어는 터미널에서 대화형 세션을 열어 모델과 대화하고 새 모델을 다운로드할 수 있게 해줍니다.',
+      '/model, /download, /system-prompt, /help, /exit 같은 슬래시 커맨드를 지원하여 GUI 없이도 모델 변경이나 다운로드 같은 작업을 수행할 수 있습니다',
+    ]);
+    expect(para.map((x) => x.cardIds)).toEqual([['F7', 'F15'], ['F7', 'F15']]);
+    expect(report.boundaries).toHaveLength(1);
+    const reviewed = applySwaps([{ sentence: RUN, verdict: 'supported' }, { sentence: '다른', verdict: 'supported' }], swaps);
+    expect(reviewed.map((r) => r.sentence)).toEqual([para[0].text, para[1].text, '다른']);
+    expect(reviewed[1].verdict).toBe('supported');
+  });
+  it('인용·백틱·괄호 안, 연결형(…니다만·라고), 코드 줄, 정상 문장은 그대로', () => {
+    const keep = [
+      '문서는 "이 기능을 지원합니다 라고" 적고 있습니다.',
+      '문서는 이 기능을 지원합니다 라고 적고 있습니다.',
+      '이 기능을 지원합니다만 제한이 있습니다.',
+      '`get 합니다 foo` 같은 줄은 코드로 취급합니다.',
+      '설명(지원합니다 다음) 참고도 있습니다.',
+      '정상 문장은 마침표로 끝납니다. 다음 문장도 그렇습니다.',
+      '마지막 낱말만 남습니다',
+    ];
+    const code: DraftSentence = { text: '$ run 합니다 foo', cardIds: [], code: true };
+    const d = draftOf([keep.map((t) => S(t)), [code]]);
+    const { report } = cheapPolish(d, deps);
+    expect(textsOf(d)[0][0]).toEqual(keep);
+    expect(d.sections[0].paragraphs[1][0].text).toBe(code.text);
+    expect(report.boundaries).toBeUndefined();
+  });
+  it('한 문장에 경계가 둘이면 셋으로 나눈다', () => {
+    const d = draftOf([[S('첫째를 지원합니다 둘째도 지원합니다 셋째는 지원하지 않습니다', ['F1'])]]);
+    cheapPolish(d, deps);
+    expect(textsOf(d)[0][0]).toEqual(['첫째를 지원합니다.', '둘째도 지원합니다.', '셋째는 지원하지 않습니다']);
+  });
+  it('홑따옴표·‘’ 인용 안은 보호하고, 짝 없는 아포스트로피는 보호하지 않는다', () => {
+    expect(splitRunOnSentence("문서는 '지원합니다 다음' 이라고 했습니다")).toBeNull();
+    expect(splitRunOnSentence('문서는 ‘지원합니다 다음’ 이라고 했습니다')).toBeNull();
+    expect(splitRunOnSentence("it's 지원합니다 다음 단계를 진행합니다")).toEqual(["it's 지원합니다.", '다음 단계를 진행합니다']);
+  });
+  it('전각 괄호 안은 보호한다', () => {
+    expect(splitRunOnSentence('설명（지원합니다 다음 단계）도 있습니다')).toBeNull();
+    expect(splitRunOnSentence('설명〔지원합니다 다음 단계〕도 있습니다')).toBeNull();
+  });
+  it('"…입니다 다만 …"처럼 실제 마침표 누락은 분리한다', () => {
+    expect(splitRunOnSentence('이 값은 4입니다 다만 다른 환경에서는 다릅니다')).toEqual(['이 값은 4입니다.', '다만 다른 환경에서는 다릅니다']);
+  });
+  it('뒷조각이 조각·소제목형·목록·명령이면 분리하지 않는다', () => {
+    expect(splitRunOnSentence('이 값은 4입니다 기본 설정')).toBeNull();
+    expect(splitRunOnSentence('이 값은 4입니다 설정: Advanced options')).toBeNull();
+    expect(splitRunOnSentence('이 값은 4입니다 설정:')).toBeNull();
+    expect(splitRunOnSentence('이 값은 4입니다 설정：')).toBeNull();
+    expect(splitRunOnSentence('이 값은 4입니다 설정:Advanced')).toBeNull();
+    expect(splitRunOnSentence('이 값은 4입니다 http://localhost 로 접속합니다')).not.toBeNull();
+    expect(splitRunOnSentence('이 값은 4입니다 - 첫째 항목')).toBeNull();
+    expect(splitRunOnSentence('이 값은 4입니다 $ npm install 해서 확인')).toBeNull();
+  });
+  it('마스킹은 UTF-16 길이를 보존한다(이모지·전각 포함)', () => {
+    for (const t of ["a '지원합니다 😀 다음' b", '`x` 😀 “y” （z） [w] 〔v〕', "it's 😀 'open", '😀😀 지원합니다 😀 다음']) {
+      expect(maskProtected(t)).toHaveLength(t.length);
+    }
+    expect(splitRunOnSentence('😀 이모지를 지원합니다 다음 문장을 이어갑니다')).toEqual(['😀 이모지를 지원합니다.', '다음 문장을 이어갑니다']);
+  });
+  it('applySwaps: 삽입 문장은 뒤 swap에 먹히지 않고, 같은 문장 반복은 순서대로 대응', () => {
+    const swaps = [{ before: 'A입니다 B입니다 C', after: 'A입니다.', extra: ['B입니다 C'] }, { before: 'B입니다 C', after: 'X' }];
+    const out = applySwaps([{ sentence: 'A입니다 B입니다 C', v: 1 }], swaps);
+    expect(out.map((r) => r.sentence)).toEqual(['A입니다.', 'B입니다 C']);
+    const dup = applySwaps(
+      [{ sentence: 'R1 R2', v: 1 }, { sentence: 'R1 R2', v: 2 }],
+      [{ before: 'R1 R2', after: 'R1.', extra: ['R2'] }, { before: 'R1 R2', after: 'R1.', extra: ['R2'] }],
+    );
+    expect(dup.map((r) => `${r.sentence}:${r.v}`)).toEqual(['R1.:1', 'R2:1', 'R1.:2', 'R2:2']);
+  });
+  it('pushSwap: 분리로 생긴 문장을 다시 고치면 그 자리 문장만 바꾼다', () => {
+    const swaps = [{ before: 'A입니다 B입니다', after: 'A입니다.', extra: ['B입니다'] }];
+    pushSwap(swaps, 'B입니다', 'B예요');
+    expect(swaps).toEqual([{ before: 'A입니다 B입니다', after: 'A입니다.', extra: ['B예요'] }]);
+  });
+  it('boundaries는 review.polish.cheap에 실린다(비어 있지 않은 보고로 취급·병합)', () => {
+    const d = draftOf([[S('첫째를 지원합니다 둘째도 지원합니다', ['F1'])]]);
+    const { report } = cheapPolish(d, deps);
+    expect(cheapReportIsEmpty(report)).toBe(false);
+    const merged = mergeCheapReports(undefined, report);
+    expect(merged.boundaries?.[0].after).toEqual(['첫째를 지원합니다.', '둘째도 지원합니다']);
+    expect(mergeCheapReports(merged, report).boundaries).toHaveLength(2);
   });
 });

@@ -164,3 +164,7 @@
 - 2026-11-27 ai-social-heading-fit: 2회차 FAIL(helper) — 보통 #1(제거 식별자 앞에 붙은 과·와 잔존 '캐시 동작과'), #2(남은 소제목이 영문뿐이면 한국어 2자 미만이라 기본 소제목으로 대체), #3(code 줄 본문 대조)·#4(llama.cpp 본문 부재 주장 — 실측 본문 '이 병렬 처리의 핵심은 llama.cpp 엔진의…'에 있어 오케스트레이터는 사실 아님으로 봄, coder 확인), 낮음 #5~#8. 3회차(마지막).
 - 2026-11-27 ai-social-heading-fit: 3회차 PASS(helper)지만 보통 4(#1 앞 낱말 본문 있는데 'llmster와' 꼬리 조사 잔존 — 오케스트레이터 판단: 조사를 떼야 하는 경우, #2 접두 앞 낱말, #3 판단형 아닌 마무리 절로 절차 글 접두 제거, #4 테스트 문장 실측과 다름). 한도 도달 → Bryan 승인 4회차(#1·#3만), #2·#4는 알려진 한계.
 - 2026-11-27 ai-social-heading-fit: 4회차 PASS(helper). 남은 낮음 2(꼬리 조사 규칙이 뒤에 라틴 묶음 남으면 미적용, 역할 없는 단계 뒤 절은 인접 검사 없음)와 3회차 #2(접두 앞 낱말)·#4(테스트 문장 실측과 다름) 수용. 최종 1748 테스트·typecheck 통과.
+- 2026-11-27 ai-social-sentence-boundary: 1회차 coder가 cheap-polish.ts 첫 수정을 python3 파일 쓰기로 함(규칙 위반, handoff 기록) — QA에서 무결성 확인. 가드 차단(다른 LLM 엔진 실행)은 우회 없이 Edit로 대체.
+- 2026-11-27 ai-social-sentence-boundary: 1회차 PASS(helper, 보통 3·낮음 5). #2('…입니다 다만 …' 분리)는 마침표 누락 두 문장이라 분리가 맞음 — 오케스트레이터 반박. 나머지 수정 위해 2회차.
+- 2026-11-27 ai-social-sentence-boundary: 2회차 PASS(helper). #2('…입니다 그리고 …' 분리)는 마침표 누락이라 분리가 맞음 — 반박. 낮음 정리 위해 3회차(#1 라벨 검사 원문 기준·콜론 끝, #7 뒷조각 재검사, #8 서식, #3·#5 판단).
+- 2026-11-27 ai-social-sentence-boundary: 3회차 PASS(한도, helper). 남은 낮음 5(라틴 라벨 'mode:Advanced' 분리, 2자 미만 필터·조각 판정 혼용, 뒷조각 splitStart 미상속, 위험 조각 하나면 전체 미분리·사유 미기록, applySwaps 계약) 수용 — 실측 무해. 최종 테스트·typecheck 통과.

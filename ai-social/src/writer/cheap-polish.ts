@@ -1,5 +1,5 @@
 import type { Draft, DraftSentence } from './write-types.js';
-import { isBlockSentence, startsAsContinuation, startsDangling, STEP_PREFIX_RE, defaultHeadingFor } from './quality.js';
+import { isBlockSentence, isFragmentSentence, startsAsContinuation, startsDangling, STEP_PREFIX_RE, defaultHeadingFor } from './quality.js';
 
 /**
  * LLM 없이(시간이 모자라 다듬기 LLM 단계를 건너뛰어도) 도는 싼 결정적 정리(ai-social-cheap-polish).
@@ -8,6 +8,7 @@ import { isBlockSentence, startsAsContinuation, startsDangling, STEP_PREFIX_RE, 
  *  (b) 앞 절에 모든 수치·고유명·내용어가 이미 있는 재언급 문장 삭제(지시 대상 보호·절이 비지 않게)
  *  (c) 영문 복수 약어("MCPs"→"MCP")·같은 글에 "권한 키(permission keys)" 병기가 있을 때 한국어 문장 속 "permission keys"→"권한 키"
  *  (d) 마지막 절이 1문장 문단 둘 이상으로 끝나면 한 문단으로 결합
+ *  (f) 문장 경계 보정(ai-social-sentence-boundary): 문장 중간에 합니다체 종결형(…니다) 뒤 공백+다음 낱말이 오면(인용·백틱·괄호 안 제외, 인용 연결 "라고" 등 제외) 마침표를 넣어 두 문장으로 분리
  *  (e) 소제목 정합(ai-social-heading-fit): 소제목의 영문·코드 식별자가 그 절 본문에 전혀 없으면 제거, "N단계:" 접두가 일부 절에만 있거나 1..N 연속·인접이 아니면 제거
  */
 export interface CheapPolishDeps {
@@ -27,6 +28,8 @@ export interface CheapPolishReport {
   joinedParagraphs: number;
   /** 본문과 맞지 않아 고친 소제목(식별자 제거·단계 접두 제거) */
   headings?: { before: string; after: string; reason: 'identifier' | 'step-prefix' }[];
+  /** 마침표 누락으로 붙은 문장을 나눈 기록(before = 붙은 문장, after = 나뉜 문장들) */
+  boundaries?: { before: string; after: string[] }[];
 }
 
 export function emptyCheapReport(): CheapPolishReport {
@@ -34,7 +37,7 @@ export function emptyCheapReport(): CheapPolishReport {
 }
 
 export function cheapReportIsEmpty(r: CheapPolishReport): boolean {
-  return r.adjacent.length === 0 && r.restated.length === 0 && r.english.length === 0 && r.joinedParagraphs === 0 && (r.headings?.length ?? 0) === 0;
+  return r.adjacent.length === 0 && r.restated.length === 0 && r.english.length === 0 && r.joinedParagraphs === 0 && (r.headings?.length ?? 0) === 0 && (r.boundaries?.length ?? 0) === 0;
 }
 
 export function mergeCheapReports(a: CheapPolishReport | undefined, b: CheapPolishReport): CheapPolishReport {
@@ -45,6 +48,7 @@ export function mergeCheapReports(a: CheapPolishReport | undefined, b: CheapPoli
     english: [...a.english, ...b.english],
     joinedParagraphs: a.joinedParagraphs + b.joinedParagraphs,
     ...(a.headings || b.headings ? { headings: [...(a.headings ?? []), ...(b.headings ?? [])] } : {}),
+    ...(a.boundaries || b.boundaries ? { boundaries: [...(a.boundaries ?? []), ...(b.boundaries ?? [])] } : {}),
   };
 }
 
@@ -54,6 +58,112 @@ const absorb = (keep: DraftSentence, gone: DraftSentence) => {
 };
 
 const isProse = (x: DraftSentence) => !x.code && !isBlockSentence(x);
+
+// ── (f) 문장 경계 보정 ──────────────────────────────────────────────
+
+const MASK = '\u0000';
+/**
+ * 인용부호·백틱·괄호(전각 포함) 안을 MASK로 덮는다. 결과 길이는 입력과 같아야 한다(splitRunOnSentence가 masked의 오프셋으로 원문을 자른다 — 테스트로 고정).
+ * 닫히지 않으면 끝까지 덮는다. 홑따옴표(')는 아포스트로피로도 쓰이므로 여는 쪽이 낱말 시작(앞이 라틴·숫자 아님, 뒤가 공백 아님)이고
+ * 닫는 쪽(뒤가 라틴·숫자 아님)이 뒤에 있을 때만 짝으로 보호한다. 짝이 없으면 보통 글자.
+ */
+export function maskProtected(text: string): string {
+  const pairs: Record<string, string> = { '`': '`', '"': '"', '“': '”', '‘': '’', '「': '」', '『': '』', '(': ')', '（': '）', '[': ']', '〔': '〕' };
+  const chars = [...text];
+  const apostropheClose = (from: number): number => {
+    for (let j = from + 1; j < chars.length; j++) {
+      if (chars[j] === "'" && !/[A-Za-z0-9]/.test(chars[j + 1] ?? '')) return j;
+    }
+    return -1;
+  };
+  let out = '';
+  let close = '';
+  let closeAt = -1;
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    if (close) {
+      out += MASK.repeat(ch.length); // 서로게이트 쌍(이모지)도 UTF-16 길이를 보존한다
+      if ((closeAt >= 0 ? i === closeAt : ch === close)) {
+        close = '';
+        closeAt = -1;
+      }
+    } else if (pairs[ch]) {
+      out += MASK;
+      close = pairs[ch];
+    } else if (ch === "'" && !/[A-Za-z0-9]/.test(chars[i - 1] ?? '') && chars[i + 1] !== undefined && !/\s/.test(chars[i + 1])) {
+      const j = apostropheClose(i);
+      if (j > i) {
+        out += MASK;
+        close = "'";
+        closeAt = j;
+      } else out += ch;
+    } else out += ch;
+  }
+  return out;
+}
+
+/** 나눠 만든 뒷조각이 조각·소제목형·목록·명령·지시어 시작이면 분리하지 않는다(발행 직전 조각 삭제·폐기 방지). */
+function pieceIsSafe(piece: string): boolean {
+  const t = piece.trim();
+  if (isFragmentSentence(t) || startsDangling(t)) return false;
+  if (/^(?:[$>]|[-*•·▪◦‣○●■□▶▷※→]\s|[①-⑳]|\(?\d+[.)]\s)/.test(t)) return false; // 명령·목록 표지
+  // 소제목형 라벨(원문 조각 기준): "라벨: 값", 끝이 콜론("설정:"), 콜론 뒤 공백 없는 "라벨:값"(URL "http://"·시각 "10:30" 제외)
+  if (/^[^:：.!?]{1,30}[:：](?:\s|$)/.test(t) || /^[A-Za-z가-힣][^\s:：.!?]{0,29}[:：](?![\d/])\S/.test(t)) return false;
+  return true;
+}
+
+const SENTENCE_END_RE = /[가-힣](?:니다)(?=\s+\S)/g;
+/** 다음 낱말이 인용·연결 표현이면 같은 문장이다("합니다 라고 …"). */
+const SAME_SENTENCE_NEXT_RE = /^(?:이?라고|이?라는|이?라며|이?라면|이?란|하고|및|또는|혹은|만|뿐)(?![가-힣])/;
+
+/** 문장 중간에 마침표 없이 붙은 합니다체 문장 경계를 찾아 나눈 문장들을 돌려준다(없으면 null). */
+export function splitRunOnSentence(text: string): string[] | null {
+  const masked = maskProtected(text);
+  const parts: string[] = [];
+  let from = 0;
+  for (const m of masked.matchAll(SENTENCE_END_RE)) {
+    const end = m.index! + m[0].length;
+    const rest = masked.slice(end).replace(/^\s+/, '');
+    const next = rest[0];
+    if (!next || next === MASK || /[,.!?;:)\]}…·~、。]/.test(next)) continue;
+    if (SAME_SENTENCE_NEXT_RE.test(rest)) continue;
+    if (rest.replace(/\s/g, '').length < 2) continue;
+    parts.push(text.slice(from, end).trim() + '.');
+    from = end;
+  }
+  if (parts.length === 0) return null;
+  const tail = text.slice(from).trim();
+  if (!tail) return null;
+  parts.push(tail);
+  if (!parts.slice(1).every(pieceIsSafe)) return null; // 조각·소제목형·목록·명령 조각이 생기면 원문 유지
+  return parts;
+}
+
+function fixSentenceBoundaries(draft: Draft, report: CheapPolishReport, swaps: CheapSwap[]): void {
+  for (const sec of draft.sections) {
+    for (const para of sec.paragraphs) {
+      for (let q = 0; q < para.length; q++) {
+        const x = para[q];
+        if (!isProse(x)) continue;
+        const parts = splitRunOnSentence(x.text);
+        if (!parts) continue;
+        // 근거(cardIds·srcIds)는 두 문장 모두 물려받는다 — 어느 쪽 주장인지 가를 수 없으니 둘 다 같은 근거로 검증(근거 확장 없음, 원래 문장의 근거 그대로)
+        const pieces: DraftSentence[] = parts.map((t, i): DraftSentence => ({
+          ...(i === 0 ? x : {}), // 내부 표식(splitStart·connective 등)은 첫 조각만
+          text: t,
+          cardIds: [...x.cardIds],
+          ...(x.srcIds ? { srcIds: [...x.srcIds] } : {}),
+        }));
+        const before = x.text;
+        para.splice(q, 1, ...pieces);
+        // 본문을 고친 뒤에 기록한다(기록과 본문이 어긋나지 않게)
+        report.boundaries = [...(report.boundaries ?? []), { before, after: parts }];
+        swaps.push({ before, after: parts[0], extra: parts.slice(1) });
+        q += pieces.length - 1;
+      }
+    }
+  }
+}
 
 // ── (c) 영문 복수 약어·병기 표기 ────────────────────────────────────
 
@@ -428,21 +538,43 @@ function fitHeadings(draft: Draft, report: CheapPolishReport): void {
 }
 
 /** 바뀐 문장 한 건(원문 → 새 문장). 같은 문장이 여러 곳에 있어도 문장마다 한 건씩 쌓인다. */
-export interface CheapSwap { before: string; after: string }
+export interface CheapSwap { before: string; after: string; /** 문장 경계 보정으로 뒤에 새로 생긴 문장들(같은 판정 이관) */ extra?: string[] }
 
 /** 교정 한 건을 기록한다. 같은 문장이 이미 한 번 고쳐진 결과(after)를 다시 고치는 연쇄면 새 건을 만들지 않고 그 건의 최종 문장만 바꿔(원문→최종 한 건) 사본마다 한 건씩 유지한다. */
 export function pushSwap(swaps: CheapSwap[], before: string, after: string): void {
   const prev = swaps.find((s) => s.after === before);
-  if (prev) prev.after = after;
-  else swaps.push({ before, after });
+  if (prev) {
+    prev.after = after;
+    return;
+  }
+  // 문장 경계 보정으로 새로 생긴 문장(extra)을 다시 고치는 연쇄면 그 자리의 문장만 바꾼다(삽입 문장이 별도 swap에 먹히지 않게)
+  for (const s of swaps) {
+    const k = s.extra?.indexOf(before) ?? -1;
+    if (s.extra && k >= 0) {
+      s.extra[k] = after;
+      return;
+    }
+  }
+  swaps.push({ before, after });
 }
 
 /** swaps를 순서대로 review.sentences에 적용한다(건마다 아직 안 바뀐 첫 일치 항목 하나만 바꿔, 같은 문장이 반복돼도 건수만큼 이관된다). */
 export function applySwaps<T extends { sentence: string }>(reviewed: T[], swaps: CheapSwap[]): T[] {
   const out = reviewed.slice();
+  // 이미 바뀐 항목·삽입된 항목은 뒤 swap의 일치 대상에서 뺀다(같은 문장이 반복돼도 순서대로 다음 일치, 삽입 문장이 뒤 swap에 먹히지 않음)
+  const locked = new Set<T>();
   for (const sw of swaps) {
-    const i = out.findIndex((r) => r.sentence === sw.before);
-    if (i >= 0) out[i] = { ...out[i], sentence: sw.after };
+    const i = out.findIndex((r) => !locked.has(r) && r.sentence === sw.before);
+    if (i < 0) continue;
+    const orig = out[i];
+    const changed = { ...orig, sentence: sw.after };
+    locked.add(changed);
+    out[i] = changed;
+    if (sw.extra?.length) {
+      const added = sw.extra.map((t) => ({ ...orig, sentence: t }));
+      for (const a of added) locked.add(a);
+      out.splice(i + 1, 0, ...added);
+    }
   }
   return out;
 }
@@ -451,6 +583,8 @@ export function applySwaps<T extends { sentence: string }>(reviewed: T[], swaps:
 export function cheapPolish(draft: Draft, deps: CheapPolishDeps): { report: CheapPolishReport; swaps: CheapSwap[] } {
   const report = emptyCheapReport();
   const swaps: CheapSwap[] = [];
+  // (f) 마침표 누락으로 붙은 문장 분리(다른 정리가 두 문장으로 보도록 가장 먼저)
+  fixSentenceBoundaries(draft, report, swaps);
   // (c) 영문 복수 약어·병기 용어
   const gloss = glossMap(draft.sections.flatMap((sec) => sec.paragraphs.flat()).filter((x) => !x.code).map((x) => x.text));
   for (const sec of draft.sections) {
