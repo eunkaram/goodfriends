@@ -168,3 +168,7 @@
 - 2026-11-27 ai-social-sentence-boundary: 1회차 PASS(helper, 보통 3·낮음 5). #2('…입니다 다만 …' 분리)는 마침표 누락 두 문장이라 분리가 맞음 — 오케스트레이터 반박. 나머지 수정 위해 2회차.
 - 2026-11-27 ai-social-sentence-boundary: 2회차 PASS(helper). #2('…입니다 그리고 …' 분리)는 마침표 누락이라 분리가 맞음 — 반박. 낮음 정리 위해 3회차(#1 라벨 검사 원문 기준·콜론 끝, #7 뒷조각 재검사, #8 서식, #3·#5 판단).
 - 2026-11-27 ai-social-sentence-boundary: 3회차 PASS(한도, helper). 남은 낮음 5(라틴 라벨 'mode:Advanced' 분리, 2자 미만 필터·조각 판정 혼용, 뒷조각 splitStart 미상속, 위험 조각 하나면 전체 미분리·사유 미기록, applySwaps 계약) 수용 — 실측 무해. 최종 테스트·typecheck 통과.
+- 2026-11-27 ai-social-attribution-hedge: 1회차 PASS(helper, 낮음 5). #2(근거 없는 문장 변환)는 순수 함수 프로브 — 호출부 fixAttributionHedges가 cardIds·srcIds 없으면 건너뜀(오케스트레이터 diff 확인), 사실 아님. #5(관형형+'로 보입니다' → '늘린입니다' 비문) 수정 위해 2회차.
+- 2026-11-27 ai-social-attribution-hedge: 2회차 FAIL(helper) — 보통 #1(본문 6자 미만 '자료에서는 변화로 보입니다'류 불변). 오케스트레이터 판단: 1회차부터 있던 의도된 최소 길이 가드(정보 없는 짧은 조각 제외)이고 검수 프롬프트의 '계속 변환' 예시가 짧은 문장을 뜻한 것이 아님 — 코드 유지, 가드 의도를 테스트·주석으로 고정하는 3회차.
+- 2026-11-27 ai-social-attribution-hedge: 3회차 보고서 형식 틀림(첫 줄 RESULT 없음)·없는 함수(fixNumbering) 인용·'…제시합니다'가 변환된다는 거짓 주장(오케스트레이터 tsx로 null 확인) → 규칙대로 1회 재실행. 무효 보고서는 scratchpad/hedge-3-invalid.md로 옮김.
+- 2026-11-28 ai-social-attribution-hedge: 3회차 재실행 FAIL(보통 #1 '-던/-는 것으로 보입니다'→'…것입니다', #2 분리된 짧은 출처 문장 6자 가드 미보정 — 오케스트레이터: 비문 아님·의도된 가드). 한도 도달 → Bryan 결정 '지금 상태로 커밋', 두 건과 '…인 것입니다' 어색함은 알려진 한계. 최종 1763 테스트·typecheck 통과.

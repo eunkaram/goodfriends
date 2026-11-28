@@ -61,7 +61,7 @@
 | docs-20261127-2 | 문서 갱신(START=11c778f 이후 eval-time·intro-overflow·cheap-polish 반영) | 완료 | - | .agents/handoff/docs-20261127-2.md |
 | ai-social-heading-fit | 소제목이 본문에 없는 식별자를 내세움("병렬 요청 제어: n_parallel과 Unified KV Cache" — 본문엔 Max Concurrent Predictions만), 절차 글이 아닌데 일부 소제목에만 "1단계:/2단계:" (Ce1tYmMyy_Y 후속 2026-11-27) | 완료(4회차, Bryan 승인, helper QA) | helper | .agents/qa/ai-social-heading-fit-4.md |
 | ai-social-sentence-boundary | 마침표 누락으로 두 문장이 붙음("…다운로드할 수 있게 해줍니다 /model, /download…") — 결정적 문장 경계 보정 (Ce1tYmMyy_Y 후속 2026-11-27) | 완료(3회차, helper QA) | helper | .agents/qa/ai-social-sentence-boundary-3.md |
-| ai-social-attribution-hedge | 출처 서술에 추측 어미가 섞인 문장("자료에서는 … 지원하게 된 것이 주요 변화로 보입니다") (Ce1tYmMyy_Y 후속 2026-11-27) | 진행 중(1회차) | helper | - |
+| ai-social-attribution-hedge | 출처 서술에 추측 어미가 섞인 문장("자료에서는 … 지원하게 된 것이 주요 변화로 보입니다") (Ce1tYmMyy_Y 후속 2026-11-27) | 완료(3회차, Bryan 결정, helper QA) | helper | .agents/qa/ai-social-attribution-hedge-3.md |
 
 ## 작업 상세
 

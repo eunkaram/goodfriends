@@ -9,6 +9,7 @@ import { isBlockSentence, isFragmentSentence, startsAsContinuation, startsDangli
  *  (c) 영문 복수 약어("MCPs"→"MCP")·같은 글에 "권한 키(permission keys)" 병기가 있을 때 한국어 문장 속 "permission keys"→"권한 키"
  *  (d) 마지막 절이 1문장 문단 둘 이상으로 끝나면 한 문단으로 결합
  *  (f) 문장 경계 보정(ai-social-sentence-boundary): 문장 중간에 합니다체 종결형(…니다) 뒤 공백+다음 낱말이 오면(인용·백틱·괄호 안 제외, 인용 연결 "라고" 등 제외) 마침표를 넣어 두 문장으로 분리
+ *  (g) 출처 주어 추측 보정(ai-social-attribution-hedge): 근거 있는 문장이 "자료에서는/문서에서는/블로그에서는 … ~(으)로 보입니다·~것 같습니다"면 "자료에 따르면 … ~입니다"로(출처 주어와 추측 어미의 주술 불일치 제거)
  *  (e) 소제목 정합(ai-social-heading-fit): 소제목의 영문·코드 식별자가 그 절 본문에 전혀 없으면 제거, "N단계:" 접두가 일부 절에만 있거나 1..N 연속·인접이 아니면 제거
  */
 export interface CheapPolishDeps {
@@ -30,6 +31,8 @@ export interface CheapPolishReport {
   headings?: { before: string; after: string; reason: 'identifier' | 'step-prefix' }[];
   /** 마침표 누락으로 붙은 문장을 나눈 기록(before = 붙은 문장, after = 나뉜 문장들) */
   boundaries?: { before: string; after: string[] }[];
+  /** 출처 주어("자료에서는")와 추측 어미("~로 보입니다")가 섞인 문장을 "자료에 따르면 … ~입니다"로 고친 기록 */
+  attribution?: { before: string; after: string }[];
 }
 
 export function emptyCheapReport(): CheapPolishReport {
@@ -37,7 +40,7 @@ export function emptyCheapReport(): CheapPolishReport {
 }
 
 export function cheapReportIsEmpty(r: CheapPolishReport): boolean {
-  return r.adjacent.length === 0 && r.restated.length === 0 && r.english.length === 0 && r.joinedParagraphs === 0 && (r.headings?.length ?? 0) === 0 && (r.boundaries?.length ?? 0) === 0;
+  return r.adjacent.length === 0 && r.restated.length === 0 && r.english.length === 0 && r.joinedParagraphs === 0 && (r.headings?.length ?? 0) === 0 && (r.boundaries?.length ?? 0) === 0 && (r.attribution?.length ?? 0) === 0;
 }
 
 export function mergeCheapReports(a: CheapPolishReport | undefined, b: CheapPolishReport): CheapPolishReport {
@@ -49,6 +52,7 @@ export function mergeCheapReports(a: CheapPolishReport | undefined, b: CheapPoli
     joinedParagraphs: a.joinedParagraphs + b.joinedParagraphs,
     ...(a.headings || b.headings ? { headings: [...(a.headings ?? []), ...(b.headings ?? [])] } : {}),
     ...(a.boundaries || b.boundaries ? { boundaries: [...(a.boundaries ?? []), ...(b.boundaries ?? [])] } : {}),
+    ...(a.attribution || b.attribution ? { attribution: [...(a.attribution ?? []), ...(b.attribution ?? [])] } : {}),
   };
 }
 
@@ -161,6 +165,53 @@ function fixSentenceBoundaries(draft: Draft, report: CheapPolishReport, swaps: C
         swaps.push({ before, after: parts[0], extra: parts.slice(1) });
         q += pieces.length - 1;
       }
+    }
+  }
+}
+
+// ── (g) 출처 주어 + 추측 어미 보정 ──────────────────────────────────
+
+const ATTR_SOURCE = '(?:공식\\s?)?(?:자료|문서|블로그(?:\\s?글)?|릴리[스즈]\\s?노트|README|리드미|논문|모델\\s?카드|기사|발표문?|안내문|changelog)';
+const ATTR_SUBJECT_RE = new RegExp(`^(${ATTR_SOURCE})에서는\\s+(?=\\S)`, 'i');
+/** 끝의 추측 어미: "~(으)로 보입니다", "~것 같습니다". 앞쪽 명사·"것"에 서술격 "입니다"를 붙인다. */
+const ATTR_HEDGE_TAIL_RE = /(?:(?:으)?로\s?보입니다|\s?것\s?같습니다)(?=[.!]?$)/;
+
+/** "자료에서는 … 변화로 보입니다."처럼 출처 주어와 추측 어미가 섞인 한 문장을 "자료에 따르면 … 변화입니다."로 바꾼다(해당 없으면 null). */
+export function fixAttributionHedge(text: string): string | null {
+  const t = text.trim();
+  const sm = ATTR_SUBJECT_RE.exec(t);
+  if (!sm) return null;
+  const hm = ATTR_HEDGE_TAIL_RE.exec(t);
+  if (!hm) return null;
+  const rest = t.slice(sm[0].length, hm.index);
+  if (/[.!?]\s/.test(rest) || rest.trim().length < 6) return null; // 한 문장만. 6자 미만(예: "자료에서는 변화로 보입니다")은 정보 없는 짧은 조각이라 보정 대상이 아니다(의도된 가드, 원문 유지)
+  const tail = t.slice(hm.index);
+  const body = rest.replace(/\s+$/, '');
+  // "…하는 것 같습니다" → "…하는 것입니다", "변화로 보입니다" → "변화입니다", "방식으로 보입니다" → "방식입니다", "것으로 보입니다" → "것입니다"
+  const viaGeot = /것\s?같습니다/.test(tail);
+  if (!viaGeot) {
+    // 관형형으로 끝난 줄기("…늘린 로 보입니다", "…하는/하던")에 "입니다"를 붙이면 비문이라 원문 유지. 명사 + "로"(받침 없음·ㄹ) / "으로"(그 밖의 받침)만 변환
+    const last = body.slice(-1);
+    const code = last.charCodeAt(0) - 0xac00;
+    const jong = code >= 0 && code <= 11171 ? code % 28 : 0;
+    if (/\s$/.test(rest) || /[는던]$/.test(body)) return null;
+    if (!tail.startsWith('으로') && jong === 4) return null; // ㄴ 받침 + "로"는 명사 조합이 아니다
+  }
+  const stem = viaGeot ? `${body} 것` : body;
+  if (!/[가-힣A-Za-z0-9]$/.test(stem)) return null;
+  const end = /[.!]$/.test(t) ? t.slice(-1) : '';
+  return `${sm[1]}에 따르면 ${stem}입니다${end}`;
+}
+
+function fixAttributionHedges(draft: Draft, report: CheapPolishReport, swaps: CheapSwap[]): void {
+  for (const sec of draft.sections) {
+    for (const x of sec.paragraphs.flat()) {
+      if (!isProse(x) || (x.cardIds.length === 0 && (x.srcIds ?? []).length === 0)) continue; // 근거 확인된 사실 문장만
+      const fixed = fixAttributionHedge(x.text);
+      if (!fixed || fixed === x.text) continue;
+      (report.attribution ??= []).push({ before: x.text, after: fixed });
+      pushSwap(swaps, x.text, fixed);
+      x.text = fixed;
     }
   }
 }
@@ -585,6 +636,8 @@ export function cheapPolish(draft: Draft, deps: CheapPolishDeps): { report: Chea
   const swaps: CheapSwap[] = [];
   // (f) 마침표 누락으로 붙은 문장 분리(다른 정리가 두 문장으로 보도록 가장 먼저)
   fixSentenceBoundaries(draft, report, swaps);
+  // (g) 출처 주어 + 추측 어미("자료에서는 … 변화로 보입니다") 보정
+  fixAttributionHedges(draft, report, swaps);
   // (c) 영문 복수 약어·병기 용어
   const gloss = glossMap(draft.sections.flatMap((sec) => sec.paragraphs.flat()).filter((x) => !x.code).map((x) => x.text));
   for (const sec of draft.sections) {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { alignVersions, applySwaps, cheapPolish, cheapReportIsEmpty, mergeCheapReports, maskProtected, splitRunOnSentence, fixEnglishMix, pushSwap, glossMap, splitCondition, toConnective, type CheapPolishDeps } from './cheap-polish.js';
+import { alignVersions, applySwaps, fixAttributionHedge, cheapPolish, cheapReportIsEmpty, mergeCheapReports, maskProtected, splitRunOnSentence, fixEnglishMix, pushSwap, glossMap, splitCondition, toConnective, type CheapPolishDeps } from './cheap-polish.js';
 import { editorWordsLost, extractTokens, mergeLosses } from './verify.js';
 import { fixTerms } from './quality.js';
 import type { Draft, DraftSentence } from './write-types.js';
@@ -427,6 +427,49 @@ describe('cheapPolish (f) 문장 경계 보정(마침표 누락)', () => {
     const swaps = [{ before: 'A입니다 B입니다', after: 'A입니다.', extra: ['B입니다'] }];
     pushSwap(swaps, 'B입니다', 'B예요');
     expect(swaps).toEqual([{ before: 'A입니다 B입니다', after: 'A입니다.', extra: ['B예요'] }]);
+  });
+  it('출처 주어 + 추측 어미(실측 lms9): "자료에서는 … 주요 변화로 보입니다" → "자료에 따르면 … 주요 변화입니다", 판정 이관', () => {
+    const before = '자료에서는 llama.cpp의 오픈소스 연속 배치 구현을 채택하여 동일한 모델에 대한 동시 추론 요청을 지원하게 된 것이 주요 변화로 보입니다.';
+    const after = '자료에 따르면 llama.cpp의 오픈소스 연속 배치 구현을 채택하여 동일한 모델에 대한 동시 추론 요청을 지원하게 된 것이 주요 변화입니다.';
+    const d = draftOf([[S(before, ['F4'])]]);
+    const { report, swaps } = cheapPolish(d, deps);
+    expect(textsOf(d)[0][0]).toEqual([after]);
+    expect(report.attribution).toEqual([{ before, after }]);
+    expect(cheapReportIsEmpty(report)).toBe(false);
+    expect(applySwaps([{ sentence: before, v: 1 }], swaps).map((r) => r.sentence)).toEqual([after]);
+    expect(mergeCheapReports(report, report).attribution).toHaveLength(2);
+  });
+  it('출처 주어 + "으로 보입니다"·"것 같습니다" 변형', () => {
+    expect(fixAttributionHedge('블로그에서는 병렬 요청을 기본값 4로 제한하는 방식으로 보입니다.')).toBe('블로그에 따르면 병렬 요청을 기본값 4로 제한하는 방식입니다.');
+    expect(fixAttributionHedge('릴리스 노트에서는 동시 추론 요청을 새로 지원하는 것 같습니다.')).toBe('릴리스 노트에 따르면 동시 추론 요청을 새로 지원하는 것입니다.');
+    expect(fixAttributionHedge('문서에서는 이 기능이 아직 실험 단계인 것으로 보입니다.')).toBe('문서에 따르면 이 기능이 아직 실험 단계인 것입니다.');
+  });
+  it('짧은 조각(6자 미만)은 의도적으로 불변, ㄴ·ㅇ 받침 명사 + "으로"는 변환', () => {
+    expect(fixAttributionHedge('자료에서는 변화로 보입니다.')).toBeNull();
+    expect(fixAttributionHedge('자료에서는 이번 업데이트의 설정 변경으로 보입니다.')).toBe('자료에 따르면 이번 업데이트의 설정 변경입니다.');
+  });
+  it('출처 주어 추측 보정 오탐 방지: 필자 추측·정상 출처 문장·근거 없는 문장·여러 문장은 그대로', () => {
+    const unchanged = [
+      '제 생각에는 연속 배치 구현이 주요 변화로 보입니다.',
+      '연속 배치 구현이 이번 업데이트의 주요 변화로 보입니다.',
+      '자료에서는 연속 배치 구현을 채택해 동시 추론 요청을 지원한다고 설명합니다.',
+      '자료에서는 동시 요청 한도를 기본값보다 크게 늘린 로 보입니다.',
+      '자료에서는 동시 요청 한도를 기본값보다 크게 늘린로 보입니다.',
+      '자료에서는 모델이 요청을 병렬로 처리하는으로 보입니다.',
+      '이 글에서는 연속 배치 구현이 주요 변화로 보입니다.',
+      '자료에서는 이미 알려진 이야기. 연속 배치가 주요 변화로 보입니다.',
+    ];
+    for (const t of unchanged) {
+      expect(fixAttributionHedge(t)).toBeNull();
+      const d = draftOf([[S(t, ['F1'])]]);
+      const { report } = cheapPolish(d, deps);
+      expect(textsOf(d)[0][0]).toEqual([t]);
+      expect(report.attribution).toBeUndefined();
+    }
+    const ungrounded = '자료에서는 연속 배치 구현을 채택하여 동시 추론 요청을 지원하게 된 것이 주요 변화로 보입니다.';
+    const d = draftOf([[S(ungrounded)]]);
+    cheapPolish(d, deps);
+    expect(textsOf(d)[0][0]).toEqual([ungrounded]);
   });
   it('boundaries는 review.polish.cheap에 실린다(비어 있지 않은 보고로 취급·병합)', () => {
     const d = draftOf([[S('첫째를 지원합니다 둘째도 지원합니다', ['F1'])]]);
