@@ -156,3 +156,4 @@
 - 2026-11-27 ai-social-intro-overflow: 3회차 PASS(한도, helper). 남은 낮음 2(설치를 진행/완료 회고형 문장도 분리, 동기 3개 이상이면 3번째가 새 절 첫 문장) 수용. 최종 1687 테스트·typecheck 통과.
 - 2026-11-27 ai-social-cheap-polish: helper QA 1회차 PASS(보통 #1 alignVersions 다른 릴리스 흡수 — coder 재현: 정렬 부분 사실, CUDA 12.4 삭제는 미재현) → 2회차, 2회차 PASS(낮음 3) → 3회차, 3회차 PASS지만 보통 #11(glossMap이 괄호 앞 조각을 번역어로 등록해 다른 문장 훼손). 한도 도달 → Bryan 승인 4회차(#11만). coder 빈 heredoc 1회(파일 불변) 기록.
 - 2026-11-27 ai-social-cheap-polish: 4회차 PASS(helper). 남은 낮음(2글자 관형형·좌측 경계 미확인 gloss 부분 등록, 같은 중간 문장 수렴 시 swap 합성 누락, 무관한 2부분 숫자 정렬) 수용 — 실측 lms7·lms8 미발생. 최종 1728 테스트·typecheck 통과.
+- 2026-11-27 docs-20261127-2: 범위 START=11c778f..HEAD. ai-social/README.md만(리뷰어 판정 캐시·도입 넘침 분리·LLM 없는 최종 정리 동작, 알려진 한계). 버전 정렬 한계 문장은 QA 재현과 대조해 정정. QA 생략(문서만).
