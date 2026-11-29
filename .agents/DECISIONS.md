@@ -179,3 +179,4 @@
 - ai-social-post-qa-loop 2회차 helper QA 무효: 검수 도중 무관한 'ai-social-boost-suggest' 스킬 작성으로 이탈, 보고서 없음. 저장소 밖 홈에 ~/.agents/skills(빈 폴더)·~/.skills-staging-ai-social-boost-suggest/ 생성(규칙 위반), docs/AI-SOCIAL.md(미추적) 작성. 이 파일들은 건드리지 않고 커밋에서 제외, Bryan 판단 요청. QA 1회 재실행.
 - ai-social-post-qa-loop 2회차 재실행 helper QA PASS(낮음 2: 예산 부족 skip의 skippedStages 미기록, 3회차 신규 high 즉시 보류). 테스트 1784·typecheck 직접 확인. docs/AI-SOCIAL.md는 helper 이탈 산출물이라 커밋 제외.
 - docs-20261129: README 글 QA 단계·한계 추가, diff를 post-qa.ts와 대조 확인(문서 파일만).
+- 2026-11-29 재생성 lms11(draft-1795944136876-hwrbjy): 글 QA 3회차 뒤 high(instruction-leak, 도입 '…살펴봅니다.') 잔존으로 qa-held 보류, 게시 안 됨. 2회차 고쳐 쓰기가 메타 문장을 다른 메타 문장으로 바꿈, 절5 고쳐 쓰기는 모델 사고 과정 텍스트 누출로 거절. 작성·검증 1531초(글 QA 421초/8호출).
