@@ -63,6 +63,7 @@
 | ai-social-sentence-boundary | 마침표 누락으로 두 문장이 붙음("…다운로드할 수 있게 해줍니다 /model, /download…") — 결정적 문장 경계 보정 (Ce1tYmMyy_Y 후속 2026-11-27) | 완료(3회차, helper QA) | helper | .agents/qa/ai-social-sentence-boundary-3.md |
 | ai-social-attribution-hedge | 출처 서술에 추측 어미가 섞인 문장("자료에서는 … 지원하게 된 것이 주요 변화로 보입니다") (Ce1tYmMyy_Y 후속 2026-11-27) | 완료(3회차, Bryan 결정, helper QA) | helper | .agents/qa/ai-social-attribution-hedge-3.md |
 | docs-20261128 | 문서 갱신(START=16e805f 이후 heading-fit·sentence-boundary·attribution-hedge 반영) | 완료 | - | .agents/handoff/docs-20261128.md |
+| ai-social-post-qa-loop | 글 작성 뒤 QA 검수 루프(최대 3회차) — 문제 없으면 게시, 지적 있으면 고쳐 쓰고 재검수, 3회차 뒤 심각한 문제 남으면 게시 보류 (Bryan 요청 2026-11-28) | 완료(2회차, helper QA) | helper | .agents/qa/ai-social-post-qa-loop-2.md |
 
 ## 작업 상세
 
@@ -300,3 +301,8 @@
 - 배경: 같은 초안. "자료에서는 … 연속 배치 구현을 채택하여 동일한 모델에 대한 동시 추론 요청을 지원하게 된 것이 주요 변화로 보입니다." — "자료에서는" 출처 서술과 추측 어미 "~로 보입니다"가 섞여 주술이 어긋남. ("Google Colabs"는 초안 원문에도 같은 표기라 대상 아님.)
 - 요구: (1) 원인 확인. (2) "자료에서는/문서에서는/블로그에서는 …" 출처 주어 문장이 "~로 보입니다/~것 같습니다" 추측으로 끝나면 soft 위반 또는 결정적 보정(예: "자료에 따르면 … 지원하게 된 것이 주요 변화입니다", 의미 보존, 근거 확인된 문장에 한함). (3) 회귀·오탐 방지 테스트(출처 주어 없는 필자 추측 문장은 유지).
 - 완료: 실측 문장이 정리되거나 위반으로 잡혀 처리됨, 정상 문장 불변. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-post-qa-loop
+- 배경: 지금은 writePost → verifyDraft(문장 단위 근거·문체 검증, 편집자 패스) → passed면 바로 게시. 완성 글 전체를 읽는 검수가 없어 pjRrZ18rtDI처럼 개요 지시문 누출("…어떤 의미인지 서술합니다."), 도입 정의 중복, 설치 절에 명령 없음, 절 사이 사실 반복, 약한 마무리, 원문과 다른 설정 이름(n_parallel ↔ Max Concurrent Predictions)이 그대로 게시됨. 초안 사본 `/private/tmp/claude-503/-Users-server-src-goodfriends/4a16ebf1-c468-4dde-ae1a-5c797535edd4/scratchpad/draft-lms10.json`(API로 읽지 말 것).
+- 요구: (1) verifyDraft가 passed인 뒤, 게시 전에 '글 QA' 단계: 로컬 LLM(기존 deps.llm)이 완성 글(소제목·번호 붙은 문장)과 근거 카드·원문 요약을 보고 지적 목록을 JSON으로 낸다 — 심각도(high/medium/low)·종류(지시문 누출·사실 오류/원문 불일치·핵심 정보 누락·절 간 반복·구조/마무리·문체)·위치(절·문장 번호)·근거·고칠 방향. (2) high·medium 지적이 있으면 해당 절만 고쳐 쓰기(근거 카드 안에서, 기존 기계 검사—수치·고유명 근거 대조, 합니다체, cheapPolish—를 다시 통과한 경우만 반영, 통과 못 하면 원문 유지), 다시 QA. QA는 최대 3회차(QA→수정→QA→수정→QA). (3) 3회차 뒤 high가 남으면 게시하지 않고 status discarded·reasons에 'qa-held: …'로 남긴다(초안은 DB에 보관). medium·low만 남으면 게시. (4) QA 응답 파싱 실패·호출 실패·시간/예산 부족으로 QA를 못 돌리면 기존처럼 게시하고 기록만 남긴다(skippedStages). (5) review.postQa에 회차별 지적·수정 절·반영/거절 사유·호출 수 기록, 대시보드 단계 시간에 '글 QA' 표시. (6) 모킹 테스트: 지적 없음→1회차 게시, 지적→수정→2회차 통과, 3회차 high 잔존→보류, medium만 잔존→게시, 파싱 실패→게시, 수정본 기계 검사 실패→원문 유지.
+- 완료: 위 테스트 통과, 기존 테스트 유지. `npm test`·`npm run typecheck` 통과.

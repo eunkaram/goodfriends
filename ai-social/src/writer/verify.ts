@@ -17,6 +17,7 @@ import { attributionViolations, cardSourceKind, detectSourceKind, usedSourceKind
 import { extractCommandCandidates } from './readme.js';
 import { commandFragmentOf, earlierTextOf, findLostReferents, findPremiseLost, referentUnresolved, splitCommandFragments, type CommandFragmentFix } from './context-fragment.js';
 import type { TitleFrameRecord } from './title-frame.js';
+import type { PostQaRecord } from './post-qa.js';
 import { isRunControl, OptionalSkipped, timeSkipReason, type StageRecord, type StageRunner } from './budget.js';
 import type { ResearchBundle, ResearchSource } from './types.js';
 import { anchorBuildVersion, evidenceSourcesOf } from './build-version.js';
@@ -2509,6 +2510,8 @@ export interface ReviewReport {
   stageTimings?: StageRecord[];
   /** 도입 외 절에 소제목이 없을 때 원인: 입력 초안(개요·본문 작성 단계)에 이미 없었는지, 검증에서 지워졌는지 */
   headingGaps?: string[];
+  /** 글 QA 단계(완성 글 검수 → 지적 절만 고쳐 쓰기 → 재검수, 최대 3회차) 기록(ai-social-post-qa-loop) */
+  postQa?: PostQaRecord;
 }
 
 export interface VerifyResult {
@@ -5725,4 +5728,34 @@ export async function verifyDraft(
   }
   if (result.violations.length === 0) return finish(draft);
   return discard(result.violations.map((v) => `"${v.text.slice(0, 40)}": ${v.reasons.join('; ')}`));
+}
+
+// ── 글 QA(ai-social-post-qa-loop)가 쓰는 검사 ─────────────────────────
+
+/**
+ * 고쳐 쓴 절 하나를 기존 평가(기계 대조·명령 줄 원문 일치·리뷰어 원문 대조·문체/말투)로 다시 검사한다.
+ * 영어 섞임·번역투만 있는 soft 위반은 무시한다. 반환: 위반 사유(비어 있으면 통과). LLM 호출은 평가가 한다(실행 제어 오류는 그대로 던진다).
+ */
+export async function checkRewrittenSection(
+  bundle: ResearchBundle,
+  cards: Map<string, CardRef>,
+  draft: Draft,
+  section: DraftSection,
+  deps: WriterDeps & { now?: Date },
+  style: BlogStyle | undefined
+): Promise<string[]> {
+  const mini: Draft = { title: draft.title, sections: [section] };
+  const ev = await evaluate(mini, cards, deps, { skipTitle: true, style, sources: bundle.sources, usedKinds: usedKindsOf(draft, cards, bundle.sources) });
+  return ev.violations.filter((v) => !isSoftOnly(v)).map((v) => `"${v.text.slice(0, 40)}": ${v.reasons.join('; ').slice(0, 160)}`);
+}
+
+/**
+ * 글 QA가 절을 바꾼 뒤의 마무리(제자리 수정): LLM 없는 싼 결정적 정리 → 말투 안전망 → 최종 관문.
+ * 반환 사유가 비어 있지 않으면 호출부가 이번 회차 수정을 되돌린다.
+ */
+export function finalizeAfterQa(draft: Draft, cards: Map<string, CardRef>, sources: ResearchSource[], style: BlogStyle | undefined, factStats?: { total: number; failed: number }): string[] {
+  cheapPolish(draft, { mergeLosses, editorWordsLost, extractTokens });
+  const register: Register = style?.register ?? DEFAULT_BLOG_STYLE.register;
+  const sweep = finalRegisterSweep(draft, register, { fixes: [] }, { eumseumOnly: !style });
+  return [...finalGate(draft, cards, { sources, register, ...(factStats ? { factStats } : {}) }), ...sweep];
 }

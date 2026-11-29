@@ -1015,6 +1015,15 @@
           const lines = ['검증 라운드: ' + (r.rounds ?? 0), '무효 카드: ' + ((r.invalidCards || []).length) + '건', '문장 판정: ' + sentences.length + '건 중 문제 ' + bad.length + '건', '자동 수정: ' + ((r.fixes || []).length) + '건'];
           const detail = bad.slice(0, 20).map(x => '• ' + escapeHtml(x.sentence || '') + ' → ' + escapeHtml(x.verdict) + (x.note ? ' (' + escapeHtml(x.note) + ')' : '') + ((x.machine && x.machine.length) ? ' [기계 대조: ' + escapeHtml(x.machine.join(', ')) + ']' : '')).join('<br>');
           parts.push(draftSection('리뷰 판정', lines.map(escapeHtml).join('<br>') + (detail ? '<br><br>' + detail : '')));
+          const qa = r.postQa;
+          if (qa) {
+            const QA_OUTCOME_LABEL = { clean: '지적 없음', minor: '경미한 지적만 남아 게시', held: '심각한 지적이 남아 게시 보류', skipped: '검수를 못 돌려 그대로 게시', interrupted: '시간 부족으로 재검수 없이 게시' };
+            const qaLines = ['결과: ' + (QA_OUTCOME_LABEL[qa.outcome] || qa.outcome) + ' · 검수 회차 ' + ((qa.rounds || []).length) + '회 · LLM 호출 ' + (qa.calls ?? 0) + '회'];
+            if (qa.note) qaLines.push('비고: ' + qa.note);
+            const left = (qa.remaining || []).slice(0, 3).map(i => '• [' + i.severity + '] ' + (i.section ? '절 ' + i.section + ': ' : '') + (i.reason || ''));
+            const held = d.status !== 'passed' ? (d.reasons || []).filter(x => String(x).startsWith('qa-held:')).map(x => '• ' + x) : [];
+            parts.push(draftSection('글 QA', qaLines.concat(left, held).map(escapeHtml).join('<br>')));
+          }
         }
         const facts = d.facts || [];
         parts.push(draftSection('사실 카드 (' + facts.length + ')', facts.length ? facts.map((f, i) =>

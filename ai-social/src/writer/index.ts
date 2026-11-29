@@ -7,6 +7,8 @@ import type { AgentPersona } from '../types.js';
 import { composeDraft, ComposeError } from './compose.js';
 import { generateOutline, OutlineError, type Outline } from './outline.js';
 import type { ResearchBundle } from './types.js';
+import { OptionalSkipped } from './budget.js';
+import { noteQaTimeSkip, runPostQa, type PostQaResult } from './post-qa.js';
 import { verifyDraft, type ReviewReport } from './verify.js';
 import { buildCardRefs, renderBody, type Draft, type WriterDeps } from './write-types.js';
 
@@ -57,16 +59,44 @@ export async function writePost(
 
   const verified = await stage('검증', () => verifyDraft(bundle, draft, persona, { ...deps, style: verifyStyle }));
   const cards = buildCardRefs(bundle);
-  const { body, usedUrls } = renderBody(verified.draft, cards, undefined, bundle.sources);
+
+  // 글 QA(ai-social-post-qa-loop): 검증을 통과한 완성 글을 게시 전에 통째로 검수 → 지적된 절만 고쳐 쓰고 재검수(최대 3회차).
+  // 3회차 뒤 high가 남으면 게시 보류(discarded, 'qa-held: …', 초안은 그대로 담긴다). QA를 못 돌리면(호출·파싱 실패, 시간·예산 부족) 지금 글 그대로 통과.
+  let result = verified;
+  if (verified.status === 'passed') {
+    const review = { ...verified.review };
+    const qaStyle = verifyStyle;
+    let qa: PostQaResult | null = null;
+    const run = () => runPostQa(bundle, verified.draft, persona, deps, qaStyle, review);
+    try {
+      qa = deps.stage
+        ? await deps.stage('글 QA', run, { optional: true, onSkip: (r) => noteQaTimeSkip(review, r) })
+        : await run();
+    } catch (err) {
+      if (!(err instanceof OptionalSkipped)) throw err;
+      noteQaTimeSkip(review, err.reason);
+    }
+    if (qa) {
+      review.postQa = qa.record;
+      result = qa.held
+        ? { ...verified, status: 'discarded', draft: qa.draft, reasons: qa.held, review }
+        : { ...verified, draft: qa.draft, review };
+    } else {
+      review.postQa = { ran: false, rounds: [], calls: 0, outcome: 'skipped', note: '시간 부족으로 글 QA 건너뜀' };
+      result = { ...verified, review };
+    }
+  }
+
+  const { body, usedUrls } = renderBody(result.draft, cards, undefined, bundle.sources);
   const titleOf = new Map([...bundle.sources.map((x) => [x.url, x.title] as const), ...bundle.facts.map((f) => [f.url, f.sourceTitle] as const)]);
   return {
-    status: verified.status,
-    title: verified.draft.title,
+    status: result.status,
+    title: result.draft.title,
     body,
     usedSources: usedUrls.map((url) => ({ url, title: titleOf.get(url) ?? '' })),
-    review: verified.review,
-    reasons: verified.reasons,
+    review: result.review,
+    reasons: result.reasons,
     outline,
-    draft: verified.draft,
+    draft: result.draft,
   };
 }
