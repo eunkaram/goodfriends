@@ -11,7 +11,7 @@
  * - QA 호출 실패·응답 파싱 실패·시간/예산 부족이면 QA를 못 돌린 것: 지금 글 그대로 게시하고 기록만 남긴다(skippedStages·record.note).
  */
 import { buildPersonaPromptPrefix } from '../llm/persona-prompt.js';
-import { registerRuleText, checkRewrittenSection, finalizeAfterQa, isRunControl, syncReviewSentences, type ReviewReport } from './verify.js';
+import { registerRuleText, checkRewrittenSection, finalizeAfterQa, isRunControl, syncReviewSentences, deleteLeakMeta, isLeakMetaSentence, paragraphFirstTexts, stripOrphanedLeadConnectives, syncConnectiveChanges, type ReviewReport } from './verify.js';
 import { AI_TELL_BAN_TEXT } from './outline.js';
 import { OptionalSkipped, timeSkipReason } from './budget.js';
 import type { BlogStyle } from '../personas/blog-styles.js';
@@ -68,6 +68,8 @@ export interface PostQaFixRecord {
   section: number;
   status: 'applied' | 'rejected' | 'skipped';
   reason?: string;
+  /** LLM 없이 지운 지시문 누출 메타 문장(앞 60자) */
+  removed?: string[];
 }
 
 export interface PostQaRound {
@@ -245,7 +247,7 @@ ${AI_TELL_BAN_TEXT}${style ? `\n${registerRuleText(style.register)}` : ''}`;
 }
 
 /** 고쳐 쓴 절 → 새 절 또는 거절 사유(LLM 호출 없는 정적 검사). */
-function buildRewrittenSection(raw: string, old: DraftSection, allowed: { cards: Set<string>; sources: Set<string> }, style: BlogStyle | undefined): { section: DraftSection } | { reject: string } {
+function buildRewrittenSection(raw: string, old: DraftSection, allowed: { cards: Set<string>; sources: Set<string> }, style: BlogStyle | undefined): { section: DraftSection; removed?: string[] } | { reject: string } {
   const text = raw.trim();
   if (!text) return { reject: '고쳐 쓴 절이 비어 있음' };
   let paragraphs = parseSectionText(text, allowed.cards, { inlineCode: style?.inlineCode, allowedSources: allowed.sources });
@@ -264,6 +266,16 @@ function buildRewrittenSection(raw: string, old: DraftSection, allowed: { cards:
       x.text = conformed;
     }
   }
+  // 고쳐 쓴 결과에 지시문 누출 메타 문장("~인지 살펴봅니다")이 있으면 그 문장을 뺀다(근거 표식 없는 voice 문장만). 남는 본문이 없으면 거절
+  const probe: Draft = { sections: [{ ...old, paragraphs }] } as unknown as Draft;
+  const removed = deleteLeakMeta(probe, { markOrphans: false });
+  if (removed.length > 0) {
+    paragraphs = probe.sections[0].paragraphs;
+    if (paragraphs.flat().every((x) => x.code)) return { reject: `고쳐 쓴 절이 지시문 누출 메타 문장뿐임: "${removed[0].slice(0, 40)}"` };
+    return { section: { ...old, paragraphs }, removed };
+  }
+  const left = prose.find((x) => x.cardIds.length === 0 && !(x.srcIds?.length) && isLeakMetaSentence(x.text));
+  if (left) return { reject: `고쳐 쓴 절에 지시문 누출 메타 문장이 남음(삭제 불가): "${left.text.slice(0, 40)}"` };
   return { section: { ...old, paragraphs } };
 }
 
@@ -340,9 +352,30 @@ export async function runPostQa(
       if (i.section === null) { rec.fixes.push({ section: 0, status: 'skipped', reason: `위치(절)를 알 수 없는 지적: ${i.reason.slice(0, 60)}` }); continue; }
       bySection.set(i.section, [...(bySection.get(i.section) ?? []), i]);
     }
-    const targets = [...bySection.entries()].sort(([a], [b]) => a - b);
     const next: Draft = JSON.parse(JSON.stringify(draft));
     const applied: number[] = [];
+    const firstBaseline = paragraphFirstTexts(next);
+    let deleted = false;
+    /** 이 회차에 결정적으로 지운 메타 문장 전문(최종 관문 통과 시에만 review.fixes에 기록) */
+    const removedAll: string[] = [];
+    // 지시문 누출 지적(instruction-leak)이 가리킨 문장이 메타 문장 판정에 걸리면 LLM 고쳐 쓰기 대신 결정적으로 지운다. 그 지적만 해결된 것으로 보고 나머지 지적은 고쳐 쓰기로 간다
+    for (const [secNo, list] of [...bySection.entries()]) {
+      const leakTexts = new Set<string>();
+      for (const i of list) {
+        if (i.kind !== 'instruction-leak') continue;
+        for (const n of i.sentences) { const it = items.find((x) => x.num === n); if (it && it.s === secNo - 1) leakTexts.add(it.sentence.text); }
+      }
+      if (leakTexts.size === 0) continue;
+      const removed = deleteLeakMeta(next, { section: secNo - 1, texts: leakTexts, markOrphans: false });
+      if (removed.length === 0) continue;
+      deleted = true;
+      removedAll.push(...removed);
+      applied.push(secNo);
+      rec.fixes.push({ section: secNo, status: 'applied', reason: '지시문 누출 메타 문장 결정적 삭제(LLM 고쳐 쓰기 없음)', removed: removed.map((t) => t.slice(0, 60)) });
+      const rest = list.filter((i) => !(i.kind === 'instruction-leak' && i.sentences.length > 0 && i.sentences.every((n) => { const it = items.find((x) => x.num === n); return !!it && removed.includes(it.sentence.text); })));
+      if (rest.length === 0) bySection.delete(secNo); else bySection.set(secNo, rest);
+    }
+    const targets = [...bySection.entries()].sort(([a], [b]) => a - b);
     let timeSkipped = false;
     let timeSkipReasonText = '';
     for (const [idx, [secNo, secIssues]] of targets.entries()) {
@@ -377,9 +410,12 @@ export async function runPostQa(
       }
       next.sections[secNo - 1] = built.section;
       applied.push(secNo);
-      rec.fixes.push({ section: secNo, status: 'applied' });
+      if (built.removed && built.removed.length > 0) { deleted = true; removedAll.push(...built.removed); }
+      rec.fixes.push({ section: secNo, status: 'applied', ...(built.removed && built.removed.length > 0 ? { reason: '고쳐 쓴 결과의 지시문 누출 메타 문장 삭제', removed: built.removed.map((t) => t.slice(0, 60)) } : {}) });
     }
     if (applied.length > 0) {
+      // 문장을 지운 자리에서 문단이 이음 접속어로 시작하면 걷는다
+      const connChanged = deleted ? stripOrphanedLeadConnectives(next, firstBaseline) : [];
       // 반영 전 마무리: 싼 정리 + 말투 안전망 + 최종 관문. 통과 못 하면 이번 회차 수정 전부를 되돌린다
       const gate = finalizeAfterQa(next, cards, bundle.sources, st, review.factStats);
       if (gate.length > 0) {
@@ -387,6 +423,8 @@ export async function runPostQa(
         for (const n of applied) rejectsBySection.set(n, [...(rejectsBySection.get(n) ?? []), `최종 관문 실패: ${gate[0].slice(0, 100)}`].slice(-3));
       } else {
         draft = next;
+        syncConnectiveChanges(review, connChanged);
+        for (const t of removedAll) review.fixes.push({ before: t, after: null, reasons: ['예고 문장 기계 삭제(글 QA: 지시문 누출 메타 문장, LLM 없음)'] });
         review.sentences = syncReviewSentences(review.sentences, draft);
       }
     }

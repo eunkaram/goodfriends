@@ -65,7 +65,7 @@
 | docs-20261128 | 문서 갱신(START=16e805f 이후 heading-fit·sentence-boundary·attribution-hedge 반영) | 완료 | - | .agents/handoff/docs-20261128.md |
 | ai-social-post-qa-loop | 글 작성 뒤 QA 검수 루프(최대 3회차) — 문제 없으면 게시, 지적 있으면 고쳐 쓰고 재검수, 3회차 뒤 심각한 문제 남으면 게시 보류 (Bryan 요청 2026-11-28) | 완료(2회차, helper QA) | helper | .agents/qa/ai-social-post-qa-loop-2.md |
 | docs-20261129 | 문서 갱신(START=6e20fc9 이후 post-qa-loop 반영) | 완료 | - | .agents/handoff/docs-20261129.md |
-| ai-social-meta-leak | 도입의 글쓰기 지시·예고 문장("…어떤 의미인지 서술합니다", "…해결했는지를 살펴봅니다", "확인하려고 자료를 정리했습니다")이 검증을 통과하고, 글 QA 고쳐 쓰기가 메타 문장을 다른 메타 문장으로 바꿈 (lms11 후속 2026-11-29) | 승인 | helper | - |
+| ai-social-meta-leak | 도입의 글쓰기 지시·예고 문장("…어떤 의미인지 서술합니다", "…해결했는지를 살펴봅니다", "확인하려고 자료를 정리했습니다")이 검증을 통과하고, 글 QA 고쳐 쓰기가 메타 문장을 다른 메타 문장으로 바꿈 (lms11 후속 2026-11-29) | 완료(2회차, helper QA) | helper | .agents/qa/ai-social-meta-leak-2.md |
 | ai-social-qa-fix-output | 글 QA 고쳐 쓰기 출력에 모델 사고 과정 텍스트("하지만 지시사항을 자세히 보면: 절5의 …")가 섞여 거절됨 (lms11 후속) | 승인 | helper | - |
 | ai-social-qa-recall | 글 QA가 같은 설정의 이름 혼용(n_parallel ↔ Max Concurrent Predictions)·지시 대상 없는 "해당 명령"·맥락 없이 뜬 문장을 놓치거나 low로만 봄 (lms11 후속) | 승인 | helper | - |
 | ai-social-qa-cost | 글 QA가 421초/8호출 — 고쳐 쓰기가 모두 거절돼 글이 그대로인데도 재검수 호출 (lms11 후속) | 승인 | helper | - |

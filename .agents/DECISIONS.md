@@ -181,3 +181,6 @@
 - docs-20261129: README 글 QA 단계·한계 추가, diff를 post-qa.ts와 대조 확인(문서 파일만).
 - 2026-11-29 재생성 lms11(draft-1795944136876-hwrbjy): 글 QA 3회차 뒤 high(instruction-leak, 도입 '…살펴봅니다.') 잔존으로 qa-held 보류, 게시 안 됨. 2회차 고쳐 쓰기가 메타 문장을 다른 메타 문장으로 바꿈, 절5 고쳐 쓰기는 모델 사고 과정 텍스트 누출로 거절. 작성·검증 1531초(글 QA 421초/8호출).
 - 2026-11-29 lms11 후속 4건 계획 승인(Bryan). START=b57fd396d40de9fc21b90382da166d99d5866eb9
+- ai-social-meta-leak 1회차: coder가 meta-leak.test.ts에 sed -i 사용 — 규칙 위반 기록
+- ai-social-meta-leak 1회차 helper QA FAIL. 수용: #1(약한 서술어+가능·적합·유효·차이 등 평가어 오탐) #4(글 QA 결정적 삭제 review.fixes 미기록) #6(낮음, '…지 봅니다' 변형). 반박: #2(삭제된 문장이 #1 오탐 문장일 때만 생기는 결과, #1로 해소) #3(글 QA 경로엔 뒤이은 repairOrphans 단계가 없어 markOrphan 무의미, 대신 stripOrphanedLeadConnectives 적용 — handoff 문구만 정정) #5(firstBaseline은 이번 회차 삭제 전 스냅샷이라 정상) #7(최종 관문이 되돌려 유실 없음).
+- ai-social-meta-leak 2회차 helper QA PASS(낮음 2: '봅니다' 변형 삭제 경로 테스트 없음, 의문사 제외가 강한 서술어에도 적용). 테스트 직접 확인.

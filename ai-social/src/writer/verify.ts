@@ -4228,7 +4228,9 @@ export function stripDanglingListLeads(draft: Draft): string[] {
         // 읽기 리드 메타("~를 보니 몇 가지 걸리는 점이 있습니다.")는 내용을 다음 문장에 넘기는 예고이므로, 근거 표식 없이 뒤에 문장이 이어질 때 지운다
         const readingLead = isVoiceSentence(cand) && !cand.code && markerIdsOf(cand).length === 0 && isReadingLeadMeta(cand.text) && !!nextSentenceOf(sec, p, q);
         const meaningLead = isVoiceSentence(cand) && !cand.code && markerIdsOf(cand).length === 0 && isMeaningAnnounceMeta(cand.text) && !!nextSentenceOf(sec, p, q) && !isListOrCommand(nextSentenceOf(sec, p, q)) && machineCheck(cand.text, [[draft.title, ...draft.sections.map((x) => x.heading ?? ''), ...listSentences(draft).map((u) => u.sentence).filter((x) => x !== cand).map((x) => x.text)].join(' ')]).length === 0;
-        if (!readingLead && !meaningLead && !isDanglingListLeadAt(sec, p, q) && !(isVoiceSentence(cand) && !cand.code && isSectionAnnounceMeta(cand.text) && !isListOrCommand(nextSentenceOf(sec, p, q)))) continue;
+        // 의문절 예고("~인지 살펴봅니다")·자료 확인 과정 메타("~하려고 자료를 정리했습니다")는 글 진행 선언뿐이라 뒤 문장 유무와 상관없이 지운다(표식·코드 없음)
+        const clauseMeta = isVoiceSentence(cand) && !cand.code && markerIdsOf(cand).length === 0 && (isClauseAnnounceMeta(cand.text) || isResearchProcessMeta(cand.text));
+        if (!clauseMeta && !readingLead && !meaningLead && !isDanglingListLeadAt(sec, p, q) && !(isVoiceSentence(cand) && !cand.code && isSectionAnnounceMeta(cand.text) && !isListOrCommand(nextSentenceOf(sec, p, q)))) continue;
         const x = sec.paragraphs[p][q];
         if (sec.paragraphs.flat().filter((y) => y !== x && !y.code).length < 1) continue;
         // 역할 보호: tradeoff·opinion 절의 마지막 voice 문장은 지우지 않는다(편집자 delete 경로와 같은 기준)
@@ -4362,7 +4364,65 @@ export function isMeaningAnnounceMeta(text: string): boolean {
 export function isResearchProcessMeta(text: string): boolean {
   const t = text.replace(/\[(?:F|S)\d+\]/g, '').replace(/\s+/g, ' ').trim();
   if (/`|\$ |https?:/.test(t) || /\d/.test(t.replace(/\bv?\d+(?:\.\d+)+\b/gi, ' '))) return false;
-  return /(?:확인|파악|비교|정리|살펴|알아)(?:하기 위해|하려고|해 보려고)\s[^.]*(?:자료|문서|글|내용)[^.]*(?:확인|정리|살펴|알아|파악|비교)(?:합니다|한다|함|보겠습니다|봅니다)[.!]?$/.test(t);
+  return /[가-힣]{2,}(?:하기 위해|하려고|해 보려고)\s[^.]*(?:자료|문서|글|내용)[^.]*(?:확인|정리|살펴|알아|파악|비교)(?:합니다|한다|함|보겠습니다|봅니다|했습니다|했다|했음|해 봤습니다|해 보았습니다|해 두었습니다|해 뒀습니다)[.!]?$/.test(t);
+}
+
+/**
+ * 절 예고 메타(문장 끝 "~(인)지/는지/ㄴ지(를) 살펴봅니다·서술합니다·다룹니다·확인합니다…"): 글 자체가 무엇을 따져 보겠다고 진행만 선언하고 답은 말하지 않는 문장.
+ * ("GUI 의존성 제거가 온프레미스 인프라 엔지니어에게 어떤 의미인지 서술합니다." / "…한계를 실질적으로 해결했는지를 살펴봅니다.")
+ * isMetaSentence·isSectionAnnounceMeta는 앞부분이 절(~가/~이 …는지)이면 내용 문장으로 보고 놓친다. 여기서는 의문절 + 예고 서술어만 본다.
+ * 약한 서술어(확인·정리·다룸·설명·분석·검토)는 평가어(의미·한계·해결·영향…)가 있는 의문절일 때만 true("설치가 끝났는지 확인합니다" 같은 절차 문장은 내용).
+ * 숫자(버전 제외)·코드·URL·경로, 도구·산출물이 주어인 문장, 수단("~를 통해")·명령·로그가 있는 문장은 false. 근거 표식 유무는 호출부가 본다.
+ */
+export function isClauseAnnounceMeta(text: string): boolean {
+  const t = text.replace(/\[(?:F|S)\d+\]/g, '').replace(/\s+/g, ' ').trim();
+  if (/`|\$ |https?:|\//.test(t)) return false;
+  if (/\d/.test(t.replace(/\bv?\d+(?:\.\d+)+\b/gi, ' '))) return false;
+  const m = /^(.*[가-힣]지)(?:를|을)?\s*(살펴\s?봅니다|살펴\s?보겠습니다|살펴\s?본다|살펴\s?봄|짚어\s?봅니다|짚어\s?보겠습니다|짚어\s?본다|알아\s?봅니다|알아\s?보겠습니다|알아\s?본다|따져\s?봅니다|따져\s?본다|서술합니다|서술한다|서술하겠습니다|논의합니다|논의한다|확인합니다|확인한다|확인하겠습니다|정리합니다|정리한다|정리하겠습니다|다룹니다|다룬다|다루겠습니다|설명합니다|설명한다|설명하겠습니다|분석합니다|분석한다|분석하겠습니다|검토합니다|검토한다|검토하겠습니다|봅니다|보겠습니다|본다)[.!]?$/.exec(t);
+  if (!m) return false;
+  const pre = m[1].trim();
+  const verb = m[2].replace(/\s/g, '');
+  if (pre.length < 8 || pre.length > 90) return false;
+  if (!/(?:인지|은지|는지|[가-힣]지)$/.test(pre)) return false;
+  // 도구·산출물이 하는 일을 말하는 문장(내용), 수단·절차 표지
+  if (/(?:테스트|스크립트|명령어?|코드|프로그램|서버|데몬|CLI|도구|툴|시스템|앱|프로세스|함수|로그|문서|블로그|릴리스 노트)(?:는|은|가|이)\s/.test(pre)) return false;
+  if (/(?:을|를)?\s*통해|통하여|명령|로그|터미널|출력|화면/.test(pre)) return false;
+  if (/않|없|못|때문|수 있|[가-힣](?:면|다면)(?=\s|$)/.test(pre)) return false;
+  const strong = /^(?:살펴|짚어|알아|따져|서술|논의)/.test(verb);
+  // 약한 서술어(확인·정리·봅니다…)는 의미·영향·한계·해결·의의·가치 계열 평가어가 있고 선택·시점·장소를 묻는 의문사 절("어느 것이/언제/어디서")이 아닐 때만
+  if (!strong && (!/의미|영향|한계|해결|의의|가치/.test(pre) || /어느|언제|어디|누가|누구|무엇|몇\s|얼마/.test(pre))) return false;
+  return true;
+}
+
+/** 글 QA·최종 정리가 지시문 누출로 보는 메타 문장(근거 표식 없는 voice 문장에만 쓴다). 판단 voice·내용 문장은 걸리지 않는 기존 판정의 합집합. */
+export function isLeakMetaSentence(text: string): boolean {
+  return isMetaSentence(text) || isSectionAnnounceMeta(text) || isClauseAnnounceMeta(text) || isResearchProcessMeta(text) || isSourceReadingMeta(text) || isMeaningAnnounceMeta(text);
+}
+
+/**
+ * 지시문 누출 메타 문장을 LLM 없이 지운다(근거 표식 없는 voice 문장만). 절에 다른 비코드 문장이 남아야 하고, tradeoff·opinion 절의 마지막 voice 문장은 지우지 않는다.
+ * opts.section(0부터)이 있으면 그 절만, opts.texts가 있으면 그 문장들만 대상. 지운 문장 텍스트 목록을 돌려준다(이음 정리는 호출부).
+ */
+export function deleteLeakMeta(draft: Draft, opts: { section?: number; texts?: Set<string>; markOrphans?: boolean } = {}): string[] {
+  const removed: string[] = [];
+  draft.sections.forEach((sec, s) => {
+    if (opts.section !== undefined && opts.section !== s) return;
+    for (let p = 0; p < sec.paragraphs.length; p++) {
+      for (let q = 0; q < sec.paragraphs[p].length; q++) {
+        const x = sec.paragraphs[p][q];
+        if (!isVoiceSentence(x) || !isLeakMetaSentence(x.text)) continue;
+        if (opts.texts && !opts.texts.has(x.text)) continue;
+        if (sec.paragraphs.flat().filter((y) => y !== x && !y.code).length < 1) continue;
+        if (sec.role && (KEEP_VOICE_ROLES as readonly string[]).includes(sec.role) && sec.paragraphs.flat().filter(isVoiceSentence).length <= 1) continue;
+        sec.paragraphs[p].splice(q, 1);
+        if (opts.markOrphans !== false) markOrphan(draft, s, p, q);
+        removed.push(x.text);
+        q--;
+      }
+    }
+    sec.paragraphs = sec.paragraphs.filter((para) => para.length > 0);
+  });
+  return removed;
 }
 
 /** 빈 평가 메타("이 부분은 문서상으로는 명확한 경계선이 그어져 있는 것으로 보입니다."): 지시어 주어 + 문서상 표현 + 보입니다/명확합니다 평가뿐인 문장. 숫자·코드·URL이 있으면 false. */
@@ -4378,7 +4438,7 @@ export function isEmptyEvaluationMeta(text: string): boolean {
 
 /** 편집자 meta 지적을 overlaps 없이 받아들일 수 있는 메타 형태 판정 목록: 읽기·확인 과정 메타, 빈 평가, 예고(의미·절), 남의 경향 일반화. */
 export function isMetaShapedVoice(text: string): boolean {
-  return isResearchProcessMeta(text) || isEmptyEvaluationMeta(text) || isMeaningAnnounceMeta(text) || isOthersGeneralization(text) || isSourceReadingMeta(text) || isSectionAnnounceMeta(text);
+  return isResearchProcessMeta(text) || isEmptyEvaluationMeta(text) || isMeaningAnnounceMeta(text) || isOthersGeneralization(text) || isSourceReadingMeta(text) || isSectionAnnounceMeta(text) || isClauseAnnounceMeta(text);
 }
 
 /** 근거 표식 없는 비사실 voice 문장이 글 어디에도 새 정보를 더하지 않는가: 사실 토큰(이름·수치·버전·날짜)이 없거나 글의 다른 곳에 모두 있다. 코드·URL이 있으면 false. */
@@ -4949,7 +5009,7 @@ export async function finalEditorPass(
       const heading = next.sections[pos.s].heading;
       const others = issue.overlaps.map((n) => cur.get(n)).filter((x): x is DraftSentence => !!x && x !== target && !x.code);
       const machineOk =
-        (issue.kind === 'meta' && isVoiceSentence(target) && (isMetaSentence(target.text) || isSectionAnnounceMeta(target.text) || isSourceReadingMeta(target.text) || (isMeaningAnnounceMeta(target.text) && !isListOrCommand(nextSentenceOf(next.sections[pos.s], pos.p, pos.q))) || isDanglingListLeadAt(next.sections[pos.s], pos.p, pos.q))) ||
+        (issue.kind === 'meta' && isVoiceSentence(target) && (isMetaSentence(target.text) || isSectionAnnounceMeta(target.text) || isClauseAnnounceMeta(target.text) || isResearchProcessMeta(target.text) || isSourceReadingMeta(target.text) || (isMeaningAnnounceMeta(target.text) && !isListOrCommand(nextSentenceOf(next.sections[pos.s], pos.p, pos.q))) || isDanglingListLeadAt(next.sections[pos.s], pos.p, pos.q))) ||
         // overlaps 없이도: 마커 없는 비사실 voice이고 사실 토큰이 없거나 글 다른 곳에 모두 있으면 메타 지적을 받아들인다(사실 문장·새 토큰이 있는 문장은 계속 overlaps 검사)
         (issue.kind === 'meta' && !isListOrCommand(nextSentenceOf(next.sections[pos.s], pos.p, pos.q)) && isNonFactVoiceAmong(target, [next.title, ...next.sections.map((x) => x.heading ?? ''), ...listSentences(next).map((u) => u.sentence).filter((x) => x !== target).map((x) => x.text)].join(' '))) ||
         (issue.kind === 'heading-echo' && !!heading && isVoiceSentence(target) && next.sections[pos.s].paragraphs.flat().filter((x) => !x.code).length >= 2 && (isHeadingEcho(target.text, heading) || isPredicateOnlyHeadingEcho(target.text, heading) || isLooseHeadingEcho(target.text, heading) || isEchoWithCoveredRest(target.text, heading, [next.title, ...next.sections.map((x) => x.heading ?? ''), ...listSentences(next).map((u) => u.sentence).filter((x) => x !== target).map((x) => x.text)].join(' '))));

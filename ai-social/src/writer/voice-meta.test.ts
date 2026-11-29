@@ -161,11 +161,13 @@ describe('의미 예고 메타', () => {
   it('뒤에 문장이 이어지면 기계 삭제(역할 보호·마커 유지)', () => {
     const d = fixture();
     d.sections[1].paragraphs = [[S(INTRO1 + ' 그 의미를 봅니다.'), S(ANNOUNCE), S(FACT_A, ['F2'])]];
-    expect(stripDanglingListLeads(d)).toEqual([ANNOUNCE]);
-    const d2 = fixture();
+    // 도입 절의 자료 확인 과정 메타(READ_META)도 기계 삭제 대상(ai-social-meta-leak)이라 먼저 확인하고, 이후 케이스는 도입 절을 단순하게 둔다
+    expect(stripDanglingListLeads(d)).toEqual([READ_META, ANNOUNCE]);
+    const plain = (x: Draft) => { x.sections[0].paragraphs = [[S(INTRO1)]]; return x; };
+    const d2 = plain(fixture());
     d2.sections[1].paragraphs = [[S(ANNOUNCE, ['F1']), S(FACT_A, ['F2'])]];
     expect(stripDanglingListLeads(d2)).toEqual([]);
-    const d3 = fixture();
+    const d3 = plain(fixture());
     d3.sections[1].paragraphs = [[S(ANNOUNCE), { text: '$ ollama run gemma', cardIds: [], code: true }]];
     expect(stripDanglingListLeads(d3)).toEqual([]);
   });
