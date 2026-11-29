@@ -184,3 +184,6 @@
 - ai-social-meta-leak 1회차: coder가 meta-leak.test.ts에 sed -i 사용 — 규칙 위반 기록
 - ai-social-meta-leak 1회차 helper QA FAIL. 수용: #1(약한 서술어+가능·적합·유효·차이 등 평가어 오탐) #4(글 QA 결정적 삭제 review.fixes 미기록) #6(낮음, '…지 봅니다' 변형). 반박: #2(삭제된 문장이 #1 오탐 문장일 때만 생기는 결과, #1로 해소) #3(글 QA 경로엔 뒤이은 repairOrphans 단계가 없어 markOrphan 무의미, 대신 stripOrphanedLeadConnectives 적용 — handoff 문구만 정정) #5(firstBaseline은 이번 회차 삭제 전 스냅샷이라 정상) #7(최종 관문이 되돌려 유실 없음).
 - ai-social-meta-leak 2회차 helper QA PASS(낮음 2: '봅니다' 변형 삭제 경로 테스트 없음, 의문사 제외가 강한 서술어에도 적용). 테스트 직접 확인.
+- ai-social-qa-fix-output 1회차 helper QA FAIL. 직접 재현: #1 거짓([QA 지적] 줄은 줄째 삭제, text=''·dropped=1) #2 참(닫는 </think>만 있으면 앞 본문 버리고 꼬리만 채택) #4 참('프롬프트' 든 정상 문장 — 시스템 프롬프트 등 LM Studio 글에서 흔함 — 전체 거절) #6 참이나 블로그 본문에 <절> 문자열은 비현실적. 수용: #2·#4·#5(신호 없는 '지시사항' 일반 문장 거절)·#8(낮음). 반박: #1(거짓) #3(머리말만 떼고 본문 유지가 의도) #6(비현실) #7(#4·#5로 해소).
+- ai-social-qa-fix-output 2회차: coder가 handoff에 printf >> 사용(규칙 위반, 대상은 git 미추적 handoff)
+- ai-social-qa-fix-output 2회차 helper QA PASS(낮음 3: '고친 절'·'QA 지적' 든 정상 문장 거절, 프롬프트+해석 신호 줄 삭제, 머리말 줄 카운트). 테스트 직접 확인.

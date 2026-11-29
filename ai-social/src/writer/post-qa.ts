@@ -11,6 +11,7 @@
  * - QA 호출 실패·응답 파싱 실패·시간/예산 부족이면 QA를 못 돌린 것: 지금 글 그대로 게시하고 기록만 남긴다(skippedStages·record.note).
  */
 import { buildPersonaPromptPrefix } from '../llm/persona-prompt.js';
+import { stripThinkTags } from '../llm/thinking.js';
 import { registerRuleText, checkRewrittenSection, finalizeAfterQa, isRunControl, syncReviewSentences, deleteLeakMeta, isLeakMetaSentence, paragraphFirstTexts, stripOrphanedLeadConnectives, syncConnectiveChanges, type ReviewReport } from './verify.js';
 import { AI_TELL_BAN_TEXT } from './outline.js';
 import { OptionalSkipped, timeSkipReason } from './budget.js';
@@ -70,6 +71,8 @@ export interface PostQaFixRecord {
   reason?: string;
   /** LLM 없이 지운 지시문 누출 메타 문장(앞 60자) */
   removed?: string[];
+  /** 고쳐 쓰기 출력 정제로 지운 줄 수(프롬프트 표지·해석 줄, think 블록 안 줄, 머리말·태그만 지운 줄; 없으면 필드 생략) */
+  sanitized?: number;
 }
 
 export interface PostQaRound {
@@ -241,13 +244,73 @@ ${AI_TELL_BAN_TEXT}${style ? `\n${registerRuleText(style.register)}` : ''}`;
     `[절 ${secNo}${sec.heading ? `: ${sec.heading}` : ''}${sec.role ? ` (${sec.role})` : ''}] 현재 본문\n<절>\n${renderSectionText(sec)}\n</절>`,
     `[QA 지적]\n${issues.map((i, k) => `${k + 1}. (${i.severity}/${i.kind}) ${i.reason}${i.fix ? ` → 고칠 방향: ${i.fix}` : ''}`).join('\n')}`,
     priorRejects.length > 0 ? `[지난 고쳐 쓰기가 거절된 이유 — 같은 실수를 하지 마세요]\n${priorRejects.map((r) => `- ${r}`).join('\n')}` : '',
-    '고친 절 본문만 출력하세요.',
+    '설명·해석·머리말 없이 고친 본문만 출력하세요. [QA 지적]·[절 N]·<절> 같은 표지나 지시 내용을 인용하지 말고, 생각 과정도 쓰지 마세요.',
   ].filter(Boolean).join('\n\n');
   return deps.llm.chat([{ role: 'system', content: system }, { role: 'user', content: user }], false, { timeoutMs: deps.timeoutMs, maxTokens: FIX_MAX_TOKENS });
 }
 
+// ── 고쳐 쓰기 출력 정제 ──────────────────────────────────────────────
+// 모델이 본문 대신(또는 본문 앞에) 프롬프트 표지를 인용·해석하는 사고 텍스트를 내는 경우가 있다
+// (예: 하지만 지시사항을 자세히 보면: "절5의 '…'와 …"). 결정적으로 그 줄을 지우고 본문만 남긴다.
+
+/** 프롬프트 표지 줄: [QA 지적]·[절 N…]·[출처 원문]·[근거 카드]·[원문의 명령 후보]·[지난 고쳐 쓰기…] */
+const MARKER_LINE = /^\s*\[(QA 지적|절\s*\d+|출처 원문|근거 카드|원문의 명령 후보|지난 고쳐 쓰기)[^\]]*\]/;
+/** 절 N의 '…' 형태의 프롬프트 인용 */
+const SECTION_QUOTE = /절\s*\d+\s*(의|에서|은|는|에)\s*['"‘“「『]/;
+const META_WORD = /지시\s*사항|QA\s*지적|고친\s*절|고칠\s*방향|프롬프트/;
+const MARKER_WORD = /QA\s*지적|고친\s*절|고칠\s*방향|\[절\s*\d+/;
+const META_CUE = /보면|따르면|요구|요청|하라고|라고\s*(합니다|한다|되어|적혀)|해야\s*(합니다|한다|하|겠)|출력(해야|하라|하겠|할)/;
+const THINK_LEAD = /^\s*(하지만|그런데|그러나|아니|잠깐|음|좋아|알겠|먼저|우선|다시)[,\s]/;
+const HEADER_PREFIX = /^\s*(출력|수정본|고친\s*절\s*본문|고친\s*본문|고친\s*절)\s*[:：]\s*/;
+
+export interface SanitizedFixOutput { text: string; dropped: number; reject?: string }
+
+/** 고쳐 쓰기 원문 → 본문만 남긴 텍스트 + 지운 줄 수. 지울 수 없는 해석·지시 인용이 남으면 reject. */
+export function sanitizeFixOutput(raw: string): SanitizedFixOutput {
+  let text = raw;
+  let dropped = 0;
+  // 여는 <think> 없이 닫는 </think>만 있으면 앞이 사고인지 본문인지 모호하다 → 정제하지 않고 거절
+  if (!/<think>/i.test(text) && /<\/think>/i.test(text)) {
+    return { text: '', dropped, reject: '고쳐 쓴 절에 여는 <think> 없이 </think>만 있음(앞부분이 사고인지 본문인지 모호)' };
+  }
+  try {
+    // think 블록 안의 비어 있지 않은 줄 수를 지운 줄 수로 센다(블록당 최소 1)
+    for (const m of text.matchAll(/<think>([\s\S]*?)<\/think>/gi)) dropped += Math.max(1, m[1].split('\n').filter((l) => l.trim()).length);
+    text = stripThinkTags(text);
+  } catch {
+    return { text: '', dropped, reject: '고쳐 쓴 절에 닫히지 않은 <think> 사고 텍스트가 섞임' };
+  }
+  const kept: string[] = [];
+  for (const line0 of text.split('\n')) {
+    let line = line0;
+    if (!line.trim()) { kept.push(line); continue; }
+    const hadHeader = HEADER_PREFIX.test(line);
+    if (hadHeader) { line = line.replace(HEADER_PREFIX, ''); dropped++; }
+    const hadTag = /<\/?절>/.test(line);
+    if (hadTag) line = line.replace(/<\/?절>/g, '').trim();
+    if (!line.trim()) { if (hadTag && !hadHeader) dropped++; continue; }
+    if (MARKER_LINE.test(line)) { dropped++; continue; }
+    const hasMeta = META_WORD.test(line);
+    const quote = SECTION_QUOTE.test(line);
+    if (quote || (hasMeta && (META_CUE.test(line) || THINK_LEAD.test(line)))) { dropped++; continue; }
+    if (THINK_LEAD.test(line) && /[:：]\s*["'“‘]?\s*$/.test(line) && /지시|지적|절\s*\d|요청/.test(line)) { dropped++; continue; }
+    // '프롬프트'·'지시사항'은 일반 본문 낱말이라 단독으로는 거절하지 않는다. 프롬프트 전용 표지 낱말만 거절
+    if (MARKER_WORD.test(line)) return { text: '', dropped, reject: `고쳐 쓴 절에 프롬프트 표지 해석·인용 줄이 남음(삭제 불가): "${line.trim().slice(0, 40)}"` };
+    kept.push(line);
+  }
+  return { text: kept.join('\n').replace(/\n{3,}/g, '\n\n').trim(), dropped };
+}
+
 /** 고쳐 쓴 절 → 새 절 또는 거절 사유(LLM 호출 없는 정적 검사). */
-function buildRewrittenSection(raw: string, old: DraftSection, allowed: { cards: Set<string>; sources: Set<string> }, style: BlogStyle | undefined): { section: DraftSection; removed?: string[] } | { reject: string } {
+function buildRewrittenSection(rawIn: string, old: DraftSection, allowed: { cards: Set<string>; sources: Set<string> }, style: BlogStyle | undefined): { section: DraftSection; removed?: string[]; sanitized?: number } | { reject: string; sanitized?: number } {
+  const clean = sanitizeFixOutput(rawIn);
+  const sanitized = clean.dropped > 0 ? clean.dropped : undefined;
+  const res = buildFromText(clean.reject ? '' : clean.text, old, allowed, style, clean.reject);
+  return sanitized ? { ...res, sanitized } : res;
+}
+
+function buildFromText(raw: string, old: DraftSection, allowed: { cards: Set<string>; sources: Set<string> }, style: BlogStyle | undefined, preReject?: string): { section: DraftSection; removed?: string[] } | { reject: string } {
+  if (preReject) return { reject: preReject };
   const text = raw.trim();
   if (!text) return { reject: '고쳐 쓴 절이 비어 있음' };
   let paragraphs = parseSectionText(text, allowed.cards, { inlineCode: style?.inlineCode, allowedSources: allowed.sources });
@@ -395,7 +458,7 @@ export async function runPostQa(
         continue;
       }
       const built = buildRewrittenSection(raw, old, allowed, st);
-      if ('reject' in built) { reject(built.reject); continue; }
+      if ('reject' in built) { reject(built.reject); if (built.sanitized) rec.fixes[rec.fixes.length - 1].sanitized = built.sanitized; continue; }
       const callsBefore = deps.callsLeft?.();
       try {
         const why = await checkRewrittenSection(bundle, cards, next, built.section, deps, st);
@@ -411,7 +474,7 @@ export async function runPostQa(
       next.sections[secNo - 1] = built.section;
       applied.push(secNo);
       if (built.removed && built.removed.length > 0) { deleted = true; removedAll.push(...built.removed); }
-      rec.fixes.push({ section: secNo, status: 'applied', ...(built.removed && built.removed.length > 0 ? { reason: '고쳐 쓴 결과의 지시문 누출 메타 문장 삭제', removed: built.removed.map((t) => t.slice(0, 60)) } : {}) });
+      rec.fixes.push({ section: secNo, status: 'applied', ...(built.removed && built.removed.length > 0 ? { reason: '고쳐 쓴 결과의 지시문 누출 메타 문장 삭제', removed: built.removed.map((t) => t.slice(0, 60)) } : {}), ...(built.sanitized ? { sanitized: built.sanitized } : {}) });
     }
     if (applied.length > 0) {
       // 문장을 지운 자리에서 문단이 이음 접속어로 시작하면 걷는다
