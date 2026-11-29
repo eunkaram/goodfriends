@@ -180,3 +180,4 @@
 - ai-social-post-qa-loop 2회차 재실행 helper QA PASS(낮음 2: 예산 부족 skip의 skippedStages 미기록, 3회차 신규 high 즉시 보류). 테스트 1784·typecheck 직접 확인. docs/AI-SOCIAL.md는 helper 이탈 산출물이라 커밋 제외.
 - docs-20261129: README 글 QA 단계·한계 추가, diff를 post-qa.ts와 대조 확인(문서 파일만).
 - 2026-11-29 재생성 lms11(draft-1795944136876-hwrbjy): 글 QA 3회차 뒤 high(instruction-leak, 도입 '…살펴봅니다.') 잔존으로 qa-held 보류, 게시 안 됨. 2회차 고쳐 쓰기가 메타 문장을 다른 메타 문장으로 바꿈, 절5 고쳐 쓰기는 모델 사고 과정 텍스트 누출로 거절. 작성·검증 1531초(글 QA 421초/8호출).
+- 2026-11-29 lms11 후속 4건 계획 승인(Bryan). START=b57fd396d40de9fc21b90382da166d99d5866eb9

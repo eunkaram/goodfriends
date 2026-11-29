@@ -65,6 +65,10 @@
 | docs-20261128 | 문서 갱신(START=16e805f 이후 heading-fit·sentence-boundary·attribution-hedge 반영) | 완료 | - | .agents/handoff/docs-20261128.md |
 | ai-social-post-qa-loop | 글 작성 뒤 QA 검수 루프(최대 3회차) — 문제 없으면 게시, 지적 있으면 고쳐 쓰고 재검수, 3회차 뒤 심각한 문제 남으면 게시 보류 (Bryan 요청 2026-11-28) | 완료(2회차, helper QA) | helper | .agents/qa/ai-social-post-qa-loop-2.md |
 | docs-20261129 | 문서 갱신(START=6e20fc9 이후 post-qa-loop 반영) | 완료 | - | .agents/handoff/docs-20261129.md |
+| ai-social-meta-leak | 도입의 글쓰기 지시·예고 문장("…어떤 의미인지 서술합니다", "…해결했는지를 살펴봅니다", "확인하려고 자료를 정리했습니다")이 검증을 통과하고, 글 QA 고쳐 쓰기가 메타 문장을 다른 메타 문장으로 바꿈 (lms11 후속 2026-11-29) | 승인 | helper | - |
+| ai-social-qa-fix-output | 글 QA 고쳐 쓰기 출력에 모델 사고 과정 텍스트("하지만 지시사항을 자세히 보면: 절5의 …")가 섞여 거절됨 (lms11 후속) | 승인 | helper | - |
+| ai-social-qa-recall | 글 QA가 같은 설정의 이름 혼용(n_parallel ↔ Max Concurrent Predictions)·지시 대상 없는 "해당 명령"·맥락 없이 뜬 문장을 놓치거나 low로만 봄 (lms11 후속) | 승인 | helper | - |
+| ai-social-qa-cost | 글 QA가 421초/8호출 — 고쳐 쓰기가 모두 거절돼 글이 그대로인데도 재검수 호출 (lms11 후속) | 승인 | helper | - |
 
 ## 작업 상세
 
@@ -307,3 +311,23 @@
 - 배경: 지금은 writePost → verifyDraft(문장 단위 근거·문체 검증, 편집자 패스) → passed면 바로 게시. 완성 글 전체를 읽는 검수가 없어 pjRrZ18rtDI처럼 개요 지시문 누출("…어떤 의미인지 서술합니다."), 도입 정의 중복, 설치 절에 명령 없음, 절 사이 사실 반복, 약한 마무리, 원문과 다른 설정 이름(n_parallel ↔ Max Concurrent Predictions)이 그대로 게시됨. 초안 사본 `/private/tmp/claude-503/-Users-server-src-goodfriends/4a16ebf1-c468-4dde-ae1a-5c797535edd4/scratchpad/draft-lms10.json`(API로 읽지 말 것).
 - 요구: (1) verifyDraft가 passed인 뒤, 게시 전에 '글 QA' 단계: 로컬 LLM(기존 deps.llm)이 완성 글(소제목·번호 붙은 문장)과 근거 카드·원문 요약을 보고 지적 목록을 JSON으로 낸다 — 심각도(high/medium/low)·종류(지시문 누출·사실 오류/원문 불일치·핵심 정보 누락·절 간 반복·구조/마무리·문체)·위치(절·문장 번호)·근거·고칠 방향. (2) high·medium 지적이 있으면 해당 절만 고쳐 쓰기(근거 카드 안에서, 기존 기계 검사—수치·고유명 근거 대조, 합니다체, cheapPolish—를 다시 통과한 경우만 반영, 통과 못 하면 원문 유지), 다시 QA. QA는 최대 3회차(QA→수정→QA→수정→QA). (3) 3회차 뒤 high가 남으면 게시하지 않고 status discarded·reasons에 'qa-held: …'로 남긴다(초안은 DB에 보관). medium·low만 남으면 게시. (4) QA 응답 파싱 실패·호출 실패·시간/예산 부족으로 QA를 못 돌리면 기존처럼 게시하고 기록만 남긴다(skippedStages). (5) review.postQa에 회차별 지적·수정 절·반영/거절 사유·호출 수 기록, 대시보드 단계 시간에 '글 QA' 표시. (6) 모킹 테스트: 지적 없음→1회차 게시, 지적→수정→2회차 통과, 3회차 high 잔존→보류, medium만 잔존→게시, 파싱 실패→게시, 수정본 기계 검사 실패→원문 유지.
 - 완료: 위 테스트 통과, 기존 테스트 유지. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-meta-leak
+- 배경: lms10(pjRrZ18rtDI) 도입 "GUI 의존성 제거가 온프레미스 인프라 엔지니어에게 어떤 의미인지 서술합니다.", lms11(draft-1795944136876-hwrbjy) 도입 "온프레미스 서버 구축 관점에서 continuous batching 도입이 기존 순차 처리의 한계를 실질적으로 해결했는지를 살펴봅니다."(글 QA 2회차 고쳐 쓰기 결과)·"…확인하려고 자료를 정리했습니다". 초안 사본 scratchpad/draft-lms10.json·draft-lms11.json(`/private/tmp/claude-503/-Users-server-src-goodfriends/4a16ebf1-c468-4dde-ae1a-5c797535edd4/scratchpad/`, API로 읽지 말 것). 기존 판정 verify.ts isMetaSentence·isSectionAnnounceMeta·isMeaningAnnounceMeta·isResearchProcessMeta 등은 앞부분이 절(~는지를)이면 false라 놓침.
+- 요구: (1) 원인(어느 판정이 왜 못 잡나). (2) 문장 끝 예고형 "…(인)지/는지/ㄴ지(를) 살펴봅니다·서술합니다·다룹니다·확인합니다·정리합니다·짚어 봅니다"(글 자체의 진행을 선언, 근거 표식·수치·명령 없음)와 "~하려고/위해 자료를 정리/확인했습니다" 과정 메타를 메타로 판정(기존 판정 확장, 판단 voice·내용 문장 오탐 방지). (3) 발행 전 결정적 정리(LLM 없음)에서 이런 문장을 삭제(도입·역할 절의 유일 voice 문장 보호 등 기존 삭제 보호 재사용, 문단 이음 정리), review에 기록. (4) 글 QA 고쳐 쓰기 결과에 메타 문장이 있으면 그 문장을 빼거나 수정본 거절, instruction-leak 지적 문장이 메타 판정에 걸리면 LLM 고쳐 쓰기 대신 결정적 삭제. (5) 회귀·오탐 테스트(실측 세 문장, 정상 의견·내용 문장 유지).
+- 완료: 실측 세 문장이 메타로 판정·삭제, 정상 문장 불변. `npm test`·`npm run typecheck` 통과.
+
+### ai-social-qa-fix-output
+- 배경: lms11 글 QA 2회차 절 5 고쳐 쓰기가 "하지만 지시사항을 자세히 보면: 절5의 '1.2~1.8배에 그쳤습니다'…" 같은 모델의 사고·지시 해석 텍스트를 본문으로 출력 → 말투 검사로 거절(review.postQa.rounds[1].fixes).
+- 요구: (1) post-qa.ts 고쳐 쓰기 출력 정제: 프롬프트 표지([QA 지적]·[절 N]·<절>·"지시사항"·"QA 지적"·"절N의 '…'"·"고친 절" 등)를 인용·해석하는 줄, <think> 잔여, "출력:" 류 머리말을 결정적으로 제거하고 남는 본문만 파싱. 제거 뒤에도 메타·해석 줄이 남으면 거절(사유 기록). (2) 프롬프트 끝에 "설명·해석 없이 본문만" 강화. (3) 테스트(실측 형태 누출 제거 후 정상 반영, 정상 본문 불변).
+- 완료: 테스트 통과, `npm test`·`npm run typecheck` 통과.
+
+### ai-social-qa-recall
+- 배경: lms11 본문 절 3 "모델 로드 시 n_parallel 옵션을 선택하여…" vs 절 5 "Max Concurrent Predictions을 기본값 4에서 8로…"(같은 설정 두 이름 혼용, 블로그 정식 명칭은 Max Concurrent Predictions), 절 2 "해당 명령을 통해 독립적으로 실행됩니다"(앞에 명령 없음, QA는 low로만), 절 2 끝 "시맨틱 버전 번호 대신 커밋 해시를 사용하는 구조로 변경되었습니다."(무엇이 바뀌었는지 주어 없이 뜬 문장, 미지적).
+- 요구: (1) QA 프롬프트에 같은 대상의 이름·표기 혼용(원문 정식 명칭 우선)을 factual-error medium 이상으로, 지시 대상이 앞에 없는 지시어("해당/이/그 + 명령·옵션·기능")와 주어·맥락 없이 뜬 문장을 medium으로 명시. (2) 결정적 보조: 지시 대상 없는 "해당 명령/옵션"(같은 절 앞 문장·직전 명령 줄에 대상이 없음)을 QA 입력에 힌트로 넘기거나 medium 지적으로 추가(LLM 없이). (3) 테스트(프롬프트 항목 잠금, 결정적 힌트 탐지·오탐 방지).
+- 완료: 테스트 통과, `npm test`·`npm run typecheck` 통과.
+
+### ai-social-qa-cost
+- 배경: lms11 글 QA 421초/8호출(QA 3 + 고쳐 쓰기 3 + 재검사 2). 2회차 절 5 고쳐 쓰기 거절처럼 글이 바뀌지 않아도 다음 회차 QA를 다시 호출.
+- 요구: (1) 직전 QA 이후 글이 바뀌지 않았으면(모든 수정 거절) QA를 다시 부르지 않고 직전 지적을 재사용해 다음 고쳐 쓰기로 간다(회차 상한·보류 판정은 그대로, 기록에 reused 표시). (2) 2회차 이후 QA는 바뀐 절과 직전 지적 위치 중심으로 입력을 줄이는 등 결정적 축소(단, 새 high 탐지 능력 저하 없이 — 바뀐 절은 전체 문맥과 함께). (3) 호출 수·입력 크기 테스트.
+- 완료: 테스트 통과, `npm test`·`npm run typecheck` 통과.
