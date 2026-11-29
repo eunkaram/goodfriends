@@ -191,3 +191,4 @@
 - ai-social-qa-recall 2회차 helper QA PASS(낮음 7: 문단 경계 이어받기 오탐, 혼합 인용 미탐지, 힌트 13개+ 잘림, plain 명령 대상, low 밀어냄 기록 없음, 바뀐 텍스트 재지적, 직전 절 넓은 대상). 테스트 직접 확인.
 - ai-social-qa-cost 1회차 helper QA FAIL. 반박: #1(보고서 자체 호출 순서 'FIX→절2'에서 보듯 2회차 신규 high도 2회차에 고쳐 쓰기 시도됨; 3회차는 원래 설계상 QA만 하고 고쳐 쓰기 없음 — BASE도 같은 결과) #2(BASE도 매 회차 절 번호순 1~4만 시도해 절5는 영영 밀림; 재사용 정렬은 오히려 개선) #3(상한에 밀린 기계 지적만 해당하는 드문 경우, 낮음). 수용: #4(직전 지적 요약 블록 상한) #5(스타일).
 - ai-social-qa-cost 2회차 helper QA PASS(참고: 출처 합계 상한 구조상 절 하나 제외 감소분이 작아 2회차 입력 감소폭은 작음). helper가 프로브를 저장소 안 temp/에 만들어 규칙 위반 — scratchpad/helper-temp-qa-cost-2로 옮김. 테스트 직접 확인.
+- docs-20261129-2: README 글 QA 하위 항목·결정적 메타 삭제·한계 추가, 필드명(reused·narrowed·sanitized·removed) post-qa.ts와 대조 확인(문서 파일만).

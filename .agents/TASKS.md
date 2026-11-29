@@ -69,6 +69,7 @@
 | ai-social-qa-fix-output | 글 QA 고쳐 쓰기 출력에 모델 사고 과정 텍스트("하지만 지시사항을 자세히 보면: 절5의 …")가 섞여 거절됨 (lms11 후속) | 완료(2회차, helper QA) | helper | .agents/qa/ai-social-qa-fix-output-2.md |
 | ai-social-qa-recall | 글 QA가 같은 설정의 이름 혼용(n_parallel ↔ Max Concurrent Predictions)·지시 대상 없는 "해당 명령"·맥락 없이 뜬 문장을 놓치거나 low로만 봄 (lms11 후속) | 완료(2회차, helper QA) | helper | .agents/qa/ai-social-qa-recall-2.md |
 | ai-social-qa-cost | 글 QA가 421초/8호출 — 고쳐 쓰기가 모두 거절돼 글이 그대로인데도 재검수 호출 (lms11 후속) | 완료(2회차, helper QA) | helper | .agents/qa/ai-social-qa-cost-2.md |
+| docs-20261129-2 | 문서 갱신(START=b57fd39 이후 meta-leak·qa-fix-output·qa-recall·qa-cost 반영) | 완료 | - | .agents/handoff/docs-20261129-2.md |
 
 ## 작업 상세
 
