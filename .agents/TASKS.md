@@ -64,6 +64,7 @@
 | ai-social-attribution-hedge | 출처 서술에 추측 어미가 섞인 문장("자료에서는 … 지원하게 된 것이 주요 변화로 보입니다") (Ce1tYmMyy_Y 후속 2026-11-27) | 완료(3회차, Bryan 결정, helper QA) | helper | .agents/qa/ai-social-attribution-hedge-3.md |
 | docs-20261128 | 문서 갱신(START=16e805f 이후 heading-fit·sentence-boundary·attribution-hedge 반영) | 완료 | - | .agents/handoff/docs-20261128.md |
 | ai-social-post-qa-loop | 글 작성 뒤 QA 검수 루프(최대 3회차) — 문제 없으면 게시, 지적 있으면 고쳐 쓰고 재검수, 3회차 뒤 심각한 문제 남으면 게시 보류 (Bryan 요청 2026-11-28) | 완료(2회차, helper QA) | helper | .agents/qa/ai-social-post-qa-loop-2.md |
+| docs-20261129 | 문서 갱신(START=6e20fc9 이후 post-qa-loop 반영) | 완료 | - | .agents/handoff/docs-20261129.md |
 
 ## 작업 상세
 

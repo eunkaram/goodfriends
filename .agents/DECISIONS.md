@@ -178,3 +178,4 @@
 - ai-social-post-qa-loop 1회차 helper QA FAIL. 수용: #1·#2(시간 부족 중단 시 미해결 high 게시, note 문자열 판정) #3(루프 안 시간 부족 skippedStages 누락) #4(finalizeAfterQa factStats 미전달) #6(대시보드에 stageTimings 표시 자체가 없음 — 요구 문구가 부정확했으므로 draft 상세에 postQa 결과 요약 표시로 대체) #9(예약 호출 수). 반박·유지: #5(모킹 리뷰어가 무조건 통과시킨 결과이며 실환경은 evaluate 리뷰어·기계 대조가 검사; 근거 없는 새 문장은 낮음으로 남김) #7(3회차 신규 high 보류는 승인된 설계) #8(관측된 삭제 없음).
 - ai-social-post-qa-loop 2회차 helper QA 무효: 검수 도중 무관한 'ai-social-boost-suggest' 스킬 작성으로 이탈, 보고서 없음. 저장소 밖 홈에 ~/.agents/skills(빈 폴더)·~/.skills-staging-ai-social-boost-suggest/ 생성(규칙 위반), docs/AI-SOCIAL.md(미추적) 작성. 이 파일들은 건드리지 않고 커밋에서 제외, Bryan 판단 요청. QA 1회 재실행.
 - ai-social-post-qa-loop 2회차 재실행 helper QA PASS(낮음 2: 예산 부족 skip의 skippedStages 미기록, 3회차 신규 high 즉시 보류). 테스트 1784·typecheck 직접 확인. docs/AI-SOCIAL.md는 helper 이탈 산출물이라 커밋 제외.
+- docs-20261129: README 글 QA 단계·한계 추가, diff를 post-qa.ts와 대조 확인(문서 파일만).
