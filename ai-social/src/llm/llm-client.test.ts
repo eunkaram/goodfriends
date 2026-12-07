@@ -192,6 +192,24 @@ describe('LlmClient reasoning option', () => {
     process.env.LLM_FALLBACK_TO_OPENROUTER = '';
     process.env.LOCAL_LLM_BASE_URL = 'http://local.test/v1';
     process.env.LOCAL_LLM_MODEL = 'local-model';
+    process.env.LOCAL_LLM_REASONING_EFFORT = '';
+  });
+
+  it('LOCAL_LLM_REASONING_EFFORT가 있으면 reasoning:true 호출에만 reasoning_effort를 함께 보낸다', async () => {
+    process.env.LOCAL_LLM_REASONING_EFFORT = 'low';
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }),
+    });
+    global.fetch = fetchMock as any;
+    const client = await freshLlmClient();
+    await client.chat([{ role: 'user', content: 'x' }], false, { reasoning: true });
+    await client.chat([{ role: 'user', content: 'x' }], false, { reasoning: false });
+    await client.chat([{ role: 'user', content: 'x' }]);
+    const bodies = fetchMock.mock.calls.map((c: any) => JSON.parse(c[1].body).chat_template_kwargs);
+    expect(bodies[0]).toEqual({ enable_thinking: true, reasoning_effort: 'low' });
+    expect(bodies[1]).toEqual({ enable_thinking: false });
+    expect(bodies[2]).toBeUndefined();
   });
   afterEach(() => {
     global.fetch = originalFetch;

@@ -35,8 +35,11 @@ export const config = {
   localLlm: {
     baseUrl: process.env.LOCAL_LLM_BASE_URL || 'http://127.0.0.1:11234/v1',
     apiKey: process.env.LOCAL_LLM_API_KEY || '',
-    model: process.env.LOCAL_LLM_MODEL || 'Qwen3.8-Flash-Next-oQ4e-mtp',
+    model: process.env.LOCAL_LLM_MODEL || 'Qwen4-35B-A3B-Uncensored-MLX-8bit-mlfix',
     temperature: parseFloat(process.env.LOCAL_LLM_TEMPERATURE || '0.7'),
+    // reasoning:true 호출의 생각 깊이(Qwen4 템플릿: xhigh|high|low). 빈 값=보내지 않음(모델 기본 high, 기존 동작).
+    // 2026-12-06 Qwen4 mlfix 실측: low는 생각 분량 약 70% 감소. reasoning:false 호출에는 보내지 않는다(템플릿이 충돌로 거부).
+    reasoningEffort: (process.env.LOCAL_LLM_REASONING_EFFORT || '').trim(),
   },
   llm: {
     // 글 생성처럼 오래 걸리는 호출용 타임아웃(ms). 사용처는 후속 작업에서 연결한다.

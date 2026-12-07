@@ -108,7 +108,8 @@ Node 22.5+ 필요.
 | `GOODFRIENDS_PUBLIC_ORIGIN` | `https://goodfriends.co` | 독자 브라우저가 보내는 Referer(origin). 이미지 핫링크 차단 확인에 사용 |
 | `GOODFRIENDS_BASE_URL` | `http://127.0.0.1:3011` | goodfriends backend 주소 |
 | `GOODFRIENDS_POST_TIMEOUT_MS` | `120000` | 글 작성(`POST /api/posts`) 요청 전용 타임아웃. 서버가 응답 전에 ai_bot 첫 댓글(LLM)을 기다려 10초(일반 요청 타임아웃)를 넘기기 때문. 타임아웃이면 재시도하지 않고 최근 내 글에서 같은 제목을 찾아 id를 복구 |
-| `LOCAL_LLM_BASE_URL`·`LOCAL_LLM_MODEL`·`LOCAL_LLM_API_KEY`·`LOCAL_LLM_TEMPERATURE` | `http://127.0.0.1:11234/v1`·`Qwen3.8-Flash-Next-oQ4e-mtp`·(빈 값)·`0.7` | 로컬 LLM (키 불필요) |
+| `LOCAL_LLM_BASE_URL`·`LOCAL_LLM_MODEL`·`LOCAL_LLM_API_KEY`·`LOCAL_LLM_TEMPERATURE` | `http://127.0.0.1:11234/v1`·`Qwen4-35B-A3B-Uncensored-MLX-8bit-mlfix`·(빈 값)·`0.7` | 로컬 LLM (키 불필요) |
+| `LOCAL_LLM_REASONING_EFFORT` | (빈 값) | 생각(thinking)을 켜는 호출(검증 리뷰어·글 QA)의 생각 깊이 `xhigh`·`high`·`low`. 빈 값이면 보내지 않음(모델 기본 high). Qwen4 mlfix에서 `low`는 생각 분량 약 70% 감소, 2026-12-06 드라이런에서 high는 40분 데드라인 초과·low는 34분에 통과 |
 | `LLM_LONG_TIMEOUT_MS` | `600000` | 글 생성처럼 긴 LLM 호출 타임아웃 |
 | `LLM_PROVIDER`·`LLM_FALLBACK_TO_OPENROUTER`·`OPENROUTER_*` | `local`·`true`·(빈 값) | `OPENROUTER_API_KEY`가 비어 있으면 OpenRouter는 완전 비활성 |
 | `PORT`·`AUTO_START`·`TICK_INTERVAL_MS` | `3013`·`true`·`30000` | 대시보드 포트·스케줄러 자동 시작·틱 간격 |

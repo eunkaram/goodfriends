@@ -120,6 +120,10 @@ export class LlmClient {
 
     if (options.reasoning !== undefined && provider.name === 'local') {
       payload.chat_template_kwargs = { enable_thinking: options.reasoning };
+      // 생각 깊이 조절(LOCAL_LLM_REASONING_EFFORT). thinking을 켤 때만 — false와 같이 보내면 템플릿이 충돌로 거부한다.
+      if (options.reasoning && config.localLlm.reasoningEffort) {
+        payload.chat_template_kwargs.reasoning_effort = config.localLlm.reasoningEffort;
+      }
     }
 
     if (jsonMode) {
